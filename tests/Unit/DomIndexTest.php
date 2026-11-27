@@ -1,0 +1,169 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Jimbo2150\CssIndexedDom\Tests\Unit;
+
+use Dom\HTMLDocument;
+use Jimbo2150\CssIndexedDom\Internal\ClassTokenParser;
+use Jimbo2150\CssIndexedDom\Internal\DomIndex;
+use PHPUnit\Framework\TestCase;
+
+final class DomIndexTest extends TestCase
+{
+    public function testOnePassBuildPopulatesTagsClassesIdsAndEulerIntervals(): void
+    {
+        $doc = HTMLDocument::createFromString(
+            '<!DOCTYPE html><html><body><main id="app"><section class="card primary"><span class="badge">1</span></section><svg><rect class="card"/></svg></main></body></html>',
+        );
+
+        $index = new DomIndex(quirksMode: false);
+        $index->build($doc);
+
+        self::assertSame(8, $index->elementCount());
+        self::assertCount(2, $index->getClassBucket('card'));
+        self::assertCount(1, $index->getClassBucket('primary'));
+        self::assertCount(1, $index->getIdBucket('app'));
+
+        self::assertCount(1, $index->getTagBucket('MAIN'));
+        self::assertCount(1, $index->getTagBucket('SECTION'));
+        self::assertCount(1, $index->getTagBucket('rect'));
+        self::assertCount(0, $index->getTagBucket('RECT'));
+
+        $main = $doc->getElementById('app');
+        self::assertNotNull($main);
+        $bounds = $index->scopeBounds($main);
+        self::assertNotNull($bounds);
+
+        $cardInMain = $index->filterToScope($index->getClassBucket('card'), $bounds[0], $bounds[1]);
+        self::assertCount(2, $cardInMain);
+    }
+
+    public function testBucketIntersectionPreservesAscendingPreorder(): void
+    {
+        $doc = HTMLDocument::createFromString(
+            '<!DOCTYPE html><div><p class="a b">1</p><span class="a b">2</span><p class="a">3</p><p class="a b">4</p></div>',
+        );
+        $index = new DomIndex(quirksMode: false);
+        $index->build($doc);
+
+        $result = $index->intersectBuckets([
+            $index->getTagBucket('p'),
+            $index->getClassBucket('a'),
+            $index->getClassBucket('b'),
+        ]);
+
+        $texts = array_map(static fn($el): string => $el->textContent ?? '', array_values($result));
+        self::assertSame(['1', '4'], $texts);
+    }
+
+    public function testIncrementalSubtreeInsertionAndGapExhaustion(): void
+    {
+        $doc = HTMLDocument::createFromString('<!DOCTYPE html><div id="root"><p class="a">1</p><p class="a">3</p></div>');
+        $index = new DomIndex(quirksMode: false, stride: 8);
+        $index->build($doc);
+
+        $root = $doc->getElementById('root');
+        self::assertNotNull($root);
+        $first = $root->firstElementChild;
+        $last = $root->lastElementChild;
+        self::assertNotNull($first);
+        self::assertNotNull($last);
+
+        // Insert a subtree of 2 elements between $first and $last: gap is 8, needs 2*2=4 < 8 -> succeeds!
+        $mid = $doc->createElement('p');
+        $mid->className = 'a';
+        $inner = $doc->createElement('span');
+        $inner->className = 'b';
+        $inner->textContent = '2';
+        $mid->append($inner);
+        $root->insertBefore($mid, $last);
+
+        self::assertTrue($index->insertSubtreesBetween($root, $first, $last));
+        self::assertSame(8, $index->elementCount());
+
+        // Lazy sorting of out-of-order tag and class buckets preserves document order
+        $ps = array_map(static fn($el): string => $el->textContent ?? '', array_values($index->getTagBucket('p')));
+        self::assertSame(['1', '2', '3'], $ps);
+        $as = array_map(static fn($el): string => $el->textContent ?? '', array_values($index->getClassBucket('a')));
+        self::assertSame(['1', '2', '3'], $as);
+
+        // Exhaust tiny remaining gap between $first and $mid -> returns false so caller can rebuild
+        $x1 = $doc->createElement('p');
+        $x2 = $doc->createElement('p');
+        $root->insertBefore($x1, $mid);
+        $root->insertBefore($x2, $mid);
+
+        self::assertFalse($index->insertSubtreesBetween($root, $first, $mid));
+    }
+
+    public function testRemoveSubtreeStopsAtRootAndDoesNotTouchSiblings(): void
+    {
+        $doc = HTMLDocument::createFromString(
+            '<!DOCTYPE html><div id="parent"><section id="victim" class="rem"><span class="child">x</span></section><aside id="survivor" class="rem">y</aside></div>',
+        );
+        $index = new DomIndex(quirksMode: false);
+        $index->build($doc);
+
+        $victim = $doc->getElementById('victim');
+        self::assertNotNull($victim);
+        $index->removeSubtree($victim);
+        // Idempotent second call
+        $index->removeSubtree($victim);
+
+        self::assertSame(5, $index->elementCount());
+        self::assertCount(0, $index->getIdBucket('victim'));
+        self::assertCount(0, $index->getClassBucket('child'));
+        self::assertCount(1, $index->getIdBucket('survivor'));
+        self::assertCount(1, $index->getClassBucket('rem'));
+    }
+
+    public function testSyncClassTokensAndIdUpdatesBuckets(): void
+    {
+        $doc = HTMLDocument::createFromString('<html><body><div id="a" class="Foo foo"></div></body></html>', LIBXML_NOERROR);
+        $index = new DomIndex(quirksMode: true);
+        $index->build($doc);
+
+        $div = $doc->getElementById('a');
+        self::assertNotNull($div);
+
+        // Removing 'Foo' while 'foo' remains in quirks mode keeps the element in bucket 'foo'
+        $oldTokens = ClassTokenParser::parse($div->className);
+        $div->classList->remove('Foo');
+        $newTokens = ClassTokenParser::parse($div->className);
+        $index->syncClassTokens($div, $oldTokens, $newTokens);
+        self::assertCount(1, $index->getClassBucket('foo'));
+
+        $div->classList->remove('foo');
+        $index->syncClassTokens($div, $newTokens, ClassTokenParser::parse($div->className));
+        self::assertCount(0, $index->getClassBucket('foo'));
+
+        $index->syncId($div, 'a', 'B');
+        self::assertCount(0, $index->getIdBucket('a'));
+        self::assertCount(1, $index->getIdBucket('b'));
+    }
+
+    public function testDocumentFragmentRightEdgeAppendExtendsRootBoundsWithoutRebalance(): void
+    {
+        $doc = HTMLDocument::createEmpty();
+        $frag = $doc->createDocumentFragment();
+        $first = $doc->createElement('div');
+        $first->className = 'item';
+        $frag->append($first);
+
+        $index = new DomIndex(quirksMode: false, stride: 4);
+        $index->build($frag);
+
+        // Even with tiny stride=4, sequential right-edge appends extend rootEnd cleanly
+        for ($i = 0; $i < 10; $i++) {
+            $anchorBefore = $frag->lastElementChild;
+            $next = $doc->createElement('div');
+            $next->className = 'item';
+            $frag->append($next);
+            self::assertTrue($index->insertSubtreesBetween($frag, $anchorBefore, null));
+        }
+
+        self::assertSame(11, $index->elementCount());
+        self::assertCount(11, $index->getClassBucket('item'));
+    }
+}
