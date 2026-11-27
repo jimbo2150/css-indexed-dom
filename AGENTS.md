@@ -1,4 +1,4 @@
-# AGENTS.md — `jimbo2150/css-indexed-dom`
+# AGENTS.md — `jimbo2150/css-indexed-dom` - CSS Selector-Indexed DOM
 
 ## Project Overview
 

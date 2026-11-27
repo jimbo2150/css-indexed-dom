@@ -1,4 +1,4 @@
-# `jimbo2150/css-indexed-dom`
+# CSS Selector-Indexed DOM
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![PHP](https://img.shields.io/badge/php-%5E8.4-777bb4.svg)](https://www.php.net/)
