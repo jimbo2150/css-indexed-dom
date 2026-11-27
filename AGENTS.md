@@ -36,6 +36,7 @@ CSS parsing and tokenization are delegated to [`jimbo2150/php-css-typed-om`](htt
 4. **Euler-Tour Gap Indexing & Mutation Sync Safety:**
    - Keep `build()`, `removeSubtree()`, and `insertSubtreesBetween()` strictly iterative (never recursive) to survive arbitrarily deep DOMs.
    - `removeSubtree()` MUST stop backtracking at `$root` and NEVER visit `$root->nextElementSibling`, and MUST clean all four `$unsorted*Buckets` flags (`class`, `id`, `htmlTag`, `foreignTag`) when buckets empty.
+   - Use **odd** strides (`1_000_000_007` on 64-bit, `257` on 32-bit, and odd bisection `$step` values) — NEVER power-of-2 strides (`1 << 30`), which cause PHP's `zend_hash` power-of-2 modulo hashing to collide every integer key into bucket 0.
    - `before` / `after` / `replaceWith` MUST return immediately when `$element->parentNode === null` (detached no-op guard) before unlinking moved nodes or invalidating fragments.
    - `IndexedDocumentFragment` arguments MUST only be invalidated *after* native DOM mutation succeeds.
    - Right-edge fragment root extension MUST check integer overflow with `intdiv(PHP_INT_MAX - $lo, $stride)` and MUST NOT trigger `rebuild()` on `Dom\DocumentFragment` roots.
@@ -55,3 +56,17 @@ composer test         # ./vendor/bin/phpunit
 composer check        # Runs cs-check + stan + test
 composer bench        # XDEBUG_MODE=off php -d opcache.enable_cli=1 benchmarks/bench.php
 ```
+
+## Benchmarking & Performance Regression Protocol
+
+Whenever changes are made and benchmarks are run, execute a full comparison against **Bare `Dom\HTMLDocument` (without indexing)**, the **Previous Version** (`benchmarks/baseline.json`), and the **Current Version** across:
+
+- **1 query** (simple `.class` lookup)
+- **5, 10, 20, 30, 40, and 50 queries** using a balanced mix of simple, advanced, and complex CSS selectors including Selectors Level 4 features (`:has()`, `:is()`, `:where()`, multi-argument `:not()`, `:nth-child(... of ...)`, `:nth-last-child(... of ...)`, `[attr="val" i]` / `[attr="val" s]`, `[lang|="en"]`, `:checked:disabled`, `:empty`, `:root`, Tailwind CSS escapes, case-sensitive SVG selectors, and comma-separated selector lists).
+
+Requirements:
+1. Run `composer bench` (with OPcache enabled and Xdebug disabled) after changes that affect parsing, indexing, querying, or mutations.
+2. Verify 100% match-count parity between Bare DOM and Current Version before timing.
+3. Compare and record both **End-to-End (cold parse + index build + N queries)** and **Warm (N queries on pre-parsed DOM)** timings in `docs/benchmarks.md` (and update the summary in `README.md`).
+4. When establishing a new release or milestone baseline, persist updated numbers via `XDEBUG_MODE=off php -d opcache.enable_cli=1 benchmarks/bench.php --record`.
+

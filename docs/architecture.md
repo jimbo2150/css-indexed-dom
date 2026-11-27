@@ -11,7 +11,7 @@
 
 During `DomIndex::build()`, the tree is walked iteratively (zero PHP call recursion, surviving thousands of nested elements) via `firstElementChild` / `nextElementSibling` / `parentElement`:
 
-- Every element is assigned two strictly increasing timestamps spaced by `$stride` (`1 << 30` on 64-bit PHP):
+- Every element is assigned two strictly increasing timestamps spaced by an odd prime `$stride` (`1_000_000_007` on 64-bit PHP, avoiding PHP `zend_hash` power-of-2 bucket collisions):
   - `$enter = ++$step * $stride` (preorder key)
   - `$exit = ++$step * $stride` (subtree exit bound — even leaves consume an exit tick so every element has an interior gap of `$stride - 1`)
 - The root container (`Dom\HTMLDocument` or `Dom\DocumentFragment`) holds virtual bounds `$rootStart = 0` and `$rootEnd = ++$step * $stride`.

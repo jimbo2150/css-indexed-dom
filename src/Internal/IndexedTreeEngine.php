@@ -21,8 +21,8 @@ use Jimbo2150\CssIndexedDom\NodeList;
  */
 final class IndexedTreeEngine
 {
-    private const float TIER2_FALLBACK_RATIO = 0.25;
-    private const int TIER2_FALLBACK_MIN_CANDIDATES = 128;
+    private const float TIER2_FALLBACK_RATIO = 0.02;
+    private const int TIER2_FALLBACK_MIN_CANDIDATES = 24;
     private const int TIER2_QUERY_SELECTOR_MATCH_BUDGET = 32;
 
     private ?DomIndex $index = null;
@@ -98,13 +98,13 @@ final class IndexedTreeEngine
         if ($scope !== null) {
             $this->assertOwnedNode($scope, 'Scope element');
             if ($scope->getRootNode() !== $this->root) {
-                return NodeList::fromNative($scope->querySelectorAll($selectors));
+                return NodeList::fromQueryResult($scope->querySelectorAll($selectors));
             }
         }
 
         $plan = $this->planner->plan($selectors);
         if ($plan->nativeFallback) {
-            return NodeList::fromNative(($scope ?? $this->root)->querySelectorAll($selectors));
+            return NodeList::fromQueryResult(($scope ?? $this->root)->querySelectorAll($selectors));
         }
 
         $index = $this->ensureIndex();
@@ -113,7 +113,7 @@ final class IndexedTreeEngine
         if ($scope !== null) {
             $bounds = $index->scopeBounds($scope);
             if ($bounds === null) {
-                return NodeList::fromNative($scope->querySelectorAll($selectors));
+                return NodeList::fromQueryResult($scope->querySelectorAll($selectors));
             }
 
             if ($scope->firstElementChild === null) {
@@ -140,7 +140,7 @@ final class IndexedTreeEngine
 
             $candidateCount = count($candidates);
             if ($candidateCount > $fallbackLimit && $candidateCount > self::TIER2_FALLBACK_MIN_CANDIDATES) {
-                return NodeList::fromNative(($scope ?? $this->root)->querySelectorAll($selectors));
+                return NodeList::fromQueryResult(($scope ?? $this->root)->querySelectorAll($selectors));
             }
 
             if ($candidateCount === 0) {

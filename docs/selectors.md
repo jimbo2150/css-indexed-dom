@@ -13,7 +13,7 @@
 ### Special Fast Paths & Thresholds
 
 - **O(1) `#id` bypass (`IndexedHtmlDocument::querySelector('#id')`):** When unscoped and in standards mode, single unique `#id` queries delegate directly to `Dom\HTMLDocument::getElementById()` without even building a lazy index.
-- **Selectivity fallback (`querySelectorAll`):** If a Tier 2 subject matches more than `50%` of indexed elements (and `> 64` candidates), execution switches to a single native `querySelectorAll()` pass to avoid per-candidate PHP-to-C call overhead.
+- **Selectivity fallback (`querySelectorAll`):** If a Tier 2 subject matches more than `2%` of indexed elements (and `> 24` candidates), execution switches to a single native `querySelectorAll()` pass to avoid per-candidate PHP-to-C `$el->matches()` overhead.
 - **Empty candidate syntax probe:** Whenever 0 Tier 2 candidates reach `$el->matches()` (e.g., missing class on a pseudo-selector like `.missing:bad-pseudo` or empty `$scope`), the engine evaluates `$syntaxProbeElement->matches($branch)` in O(1) so invalid selectors always throw native `DOMException`.
 - **Single-branch raw selector preservation:** Single-branch Tier 2 queries pass the original raw `$selectors` string to `$el->matches()` to avoid any canonicalization differences between `CSSSelectorList` and Lexbor.
 - **Comma-separated selector lists:** `querySelectorAll()` unions preorder-keyed branch results and sorts via `ksort(..., SORT_NUMERIC)`. `querySelector()` tracks the lowest preorder across all branches, pruning later candidate loops at `$order >= $bestOrder` while still syntax-probing any Tier 2 branch whose `$el->matches()` was skipped.

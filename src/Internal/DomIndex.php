@@ -59,7 +59,8 @@ final class DomIndex
         public readonly bool $quirksMode,
         ?int $stride = null,
     ) {
-        $this->stride = $stride ?? (PHP_INT_SIZE >= 8 ? (1 << 30) : 256);
+        // Odd prime stride prevents PHP zend_hash power-of-2 bucket collisions.
+        $this->stride = $stride ?? (PHP_INT_SIZE >= 8 ? 1_000_000_007 : 257);
     }
 
     public function build(HTMLDocument|DocumentFragment|Element $root): void
@@ -84,7 +85,7 @@ final class DomIndex
             $enter = ++$step * $this->stride;
             $oid = spl_object_id($current);
             $this->preorder[$oid] = $enter;
-            $this->indexElement($current, $enter);
+            $this->indexElementMonotonic($current, $enter);
             $this->elementCount++;
 
             $child = $current->firstElementChild;
@@ -434,6 +435,9 @@ final class DomIndex
             }
 
             $step = intdiv($gap, 2 * $insertedCount + 1);
+            if ($step > 1 && ($step & 1) === 0) {
+                $step--;
+            }
         }
 
         $tick = 0;
@@ -538,6 +542,30 @@ final class DomIndex
         }
 
         return $count;
+    }
+
+    private function indexElementMonotonic(Element $element, int $order): void
+    {
+        $localName = $element->localName;
+        if ($element->namespaceURI === self::HTML_NAMESPACE) {
+            $this->htmlByTag[strtolower($localName)][$order] = $element;
+        } else {
+            $this->foreignByTag[$localName][$order] = $element;
+        }
+
+        $id = $element->id;
+        if ($id !== '') {
+            $idKey = $this->quirksMode ? strtolower($id) : $id;
+            $this->byId[$idKey][$order] = $element;
+        }
+
+        $className = $element->className;
+        if ($className !== '') {
+            foreach (ClassTokenParser::parse($className) as $token) {
+                $classKey = $this->quirksMode ? strtolower($token) : $token;
+                $this->byClass[$classKey][$order] = $element;
+            }
+        }
     }
 
     private function indexElement(Element $element, int $order): void

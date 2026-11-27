@@ -67,6 +67,24 @@ final class NodeListTest extends TestCase
         self::assertSame($native->item(1), $list->item(1));
     }
 
+    public function testFromQueryResultWrapsStaticQueryResultLazily(): void
+    {
+        $doc = HTMLDocument::createFromString('<!DOCTYPE html><p class="x">1</p><p class="x">2</p>');
+        $native = $doc->querySelectorAll('.x');
+
+        $list = NodeList::fromQueryResult($native);
+
+        self::assertSame(2, $list->length);
+        self::assertSame($native->item(0), $list->item(0));
+        self::assertSame($native->item(1), $list[1]);
+        self::assertNull($list->item(2));
+        self::assertNull($list->item(-1));
+        self::assertCount(2, iterator_to_array($list));
+        self::assertSame([$native->item(0), $native->item(1)], $list->toArray());
+        // Subsequent item() after toArray() materialization still matches
+        self::assertSame($native->item(0), $list->item(0));
+    }
+
     public function testOffsetSetThrowsBadMethodCallException(): void
     {
         $doc = HTMLDocument::createEmpty();

@@ -22,18 +22,24 @@ use Traversable;
  */
 final class NodeList implements Countable, IteratorAggregate, ArrayAccess
 {
+    /** @var int<0, max> */
     public readonly int $length;
 
     /** @var list<Element> */
-    private readonly array $elements;
+    private array $elements;
+
+    /** @var ?NativeNodeList<Element> */
+    private ?NativeNodeList $nativeQueryResult;
 
     /**
      * @param list<Element> $elements
+     * @param ?NativeNodeList<Element> $nativeQueryResult
      */
-    public function __construct(array $elements = [])
+    public function __construct(array $elements = [], ?NativeNodeList $nativeQueryResult = null)
     {
         $this->elements = $elements;
-        $this->length = count($elements);
+        $this->nativeQueryResult = $nativeQueryResult;
+        $this->length = $nativeQueryResult !== null ? max(0, $nativeQueryResult->length) : count($elements);
     }
 
     /**
@@ -54,10 +60,25 @@ final class NodeList implements Countable, IteratorAggregate, ArrayAccess
         return new self($elements);
     }
 
+    /**
+     * Zero-copy wrapper around a static `querySelectorAll()` `Dom\NodeList<Element>`.
+     *
+     * @internal
+     * @param NativeNodeList<Element> $list
+     */
+    public static function fromQueryResult(NativeNodeList $list): self
+    {
+        return new self([], $list);
+    }
+
     public function item(int $index): ?Element
     {
-        if ($index < 0) {
+        if ($index < 0 || $index >= $this->length) {
             return null;
+        }
+
+        if ($this->nativeQueryResult !== null) {
+            return $this->nativeQueryResult->item($index);
         }
 
         return $this->elements[$index] ?? null;
@@ -73,6 +94,10 @@ final class NodeList implements Countable, IteratorAggregate, ArrayAccess
      */
     public function getIterator(): Traversable
     {
+        if ($this->nativeQueryResult !== null) {
+            return $this->nativeQueryResult->getIterator();
+        }
+
         return new ArrayIterator($this->elements);
     }
 
@@ -107,6 +132,11 @@ final class NodeList implements Countable, IteratorAggregate, ArrayAccess
      */
     public function toArray(): array
     {
+        if ($this->nativeQueryResult !== null) {
+            $this->elements = iterator_to_array($this->nativeQueryResult, false);
+            $this->nativeQueryResult = null;
+        }
+
         return $this->elements;
     }
 }

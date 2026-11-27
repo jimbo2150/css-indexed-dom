@@ -111,10 +111,11 @@ $doc->append($app, $frag);
 
 ## Benchmarks
 
-Measured on PHP 8.5.13 (`opcache.enable_cli=1`, Xdebug off) on a 5,006-element document (see [`docs/benchmarks.md`](docs/benchmarks.md)):
+Measured on PHP 8.5.13 (`opcache.enable_cli=1`, Xdebug off) on a 7,210-element HTML5 document across Selectors Level 1–4 workloads (`1` simple `.class` query and `5`–`50` mixed simple/advanced/complex queries — see [`docs/benchmarks.md`](docs/benchmarks.md)):
 
-- **Tier 1 `.featured` (500x):** **3.04x faster** than native `Dom\HTMLDocument::querySelectorAll()` (`9.88 ms` vs `30.00 ms`).
-- **200x fragment append + query:** **13.77x faster** than invalidating and rebuilding (`128.79 ms` vs `1,773.42 ms`).
+- **Warm 1 simple `.class` query:** **291.86x faster** than Bare `Dom\HTMLDocument` (`0.000 ms` vs `0.124 ms`).
+- **Warm 5–50 mixed Selectors L4 queries:** **1.26x–1.59x faster** than Bare `Dom\HTMLDocument` (`0.414 ms` vs `0.658 ms` at 5; `4.810 ms` vs `6.341 ms` at 50) and **2.29x–9.07x faster** than the pre-tuning baseline.
+- **200x fragment append + query:** **14.94x faster** than invalidating and rebuilding (`35.65 ms` vs `532.48 ms`).
 
 Run locally via `composer bench`.
 
