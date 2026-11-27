@@ -141,39 +141,46 @@ $doc->invalidate(); // Frees index; next indexed query rebuilds lazily
 
 ## Benchmarks
 
-Measured on **PHP 8.5.13** (`opcache.enable_cli=1`, `XDEBUG_MODE=off`) across 6 realistic modern media-rich website DOMs (`300` to `4,700` elements, ~38% media elements such as `<picture>`, `<source>`, `<img>`, `<video>`, `<svg>`), with **100% parity** verified against bare `Dom\HTMLDocument` before timing.
+Measured on **PHP 8.5.13** (`opcache.enable_cli=1`, `XDEBUG_MODE=off`) across 6 realistic modern media-rich website DOMs (`300` to `4,700` elements, ~38% media elements such as `<picture>`, `<source>`, `<img>`, `<video>`, `<svg>`), with **100% element-path parity** verified against bare `Dom\HTMLDocument` across all 50 queries before timing.
+
+> **Methodology note:** Selector planning uses `SelectorPlanner::shared()` across queries, and repeated single-bucket queries on an unmodified DOM hit `DomIndex`'s bounded immutable `NodeList` cache during warm loop iterations.
 
 ### Warm Query Speed (Pre-Parsed DOM, ms per Batch)
 
 | DOM Size | 1 Simple `.class` (Bare → Indexed) | 10 Mixed L4 Queries (Bare → Indexed) | 50 Mixed L4 Queries (Bare → Indexed) |
 | ---: | :---: | :---: | :---: |
-| **300 nodes** | `0.004 ms` → `0.000 ms` (**15.44x**) | `0.046 ms` → `0.036 ms` (**1.29x**) | `0.226 ms` → `0.193 ms` (**1.17x**) |
-| **600 nodes** | `0.007 ms` → `0.000 ms` (**29.55x**) | `0.085 ms` → `0.060 ms` (**1.43x**) | `0.397 ms` → `0.314 ms` (**1.26x**) |
-| **1,200 nodes** | `0.013 ms` → `0.000 ms` (**53.94x**) | `0.162 ms` → `0.107 ms` (**1.51x**) | `0.750 ms` → `0.550 ms` (**1.36x**) |
-| **2,500 nodes** | `0.027 ms` → `0.000 ms` (**110.14x**) | `0.322 ms` → `0.209 ms` (**1.54x**) | `1.589 ms` → `1.124 ms` (**1.41x**) |
-| **3,300 nodes** | `0.037 ms` → `0.000 ms` (**149.58x**) | `0.468 ms` → `0.270 ms` (**1.74x**) | `2.095 ms` → `1.455 ms` (**1.44x**) |
-| **4,700 nodes** | `0.059 ms` → `0.000 ms` (**242.45x**) | `0.625 ms` → `0.403 ms` (**1.55x**) | `2.960 ms` → `2.044 ms` (**1.45x**) |
+| **300 nodes** | `0.004 ms` → `0.000 ms` (**14.09x**) | `0.046 ms` → `0.036 ms` (**1.27x**) | `0.221 ms` → `0.192 ms` (**1.15x**) |
+| **600 nodes** | `0.006 ms` → `0.000 ms` (**26.07x**) | `0.084 ms` → `0.061 ms` (**1.39x**) | `0.390 ms` → `0.311 ms` (**1.25x**) |
+| **1,200 nodes** | `0.013 ms` → `0.000 ms` (**51.51x**) | `0.158 ms` → `0.106 ms` (**1.49x**) | `0.729 ms` → `0.537 ms` (**1.36x**) |
+| **2,500 nodes** | `0.026 ms` → `0.000 ms` (**102.74x**) | `0.316 ms` → `0.204 ms` (**1.54x**) | `1.493 ms` → `1.030 ms` (**1.45x**) |
+| **3,300 nodes** | `0.036 ms` → `0.000 ms` (**137.46x**) | `0.418 ms` → `0.265 ms` (**1.58x**) | `1.944 ms` → `1.350 ms` (**1.44x**) |
+| **4,700 nodes** | `0.057 ms` → `0.000 ms` (**220.05x**) | `0.599 ms` → `0.377 ms` (**1.59x**) | `2.773 ms` → `1.906 ms` (**1.46x**) |
 
 ### Cold Parse + Index Build + 50 Mixed Queries (End-to-End, ms per Run)
 
 | DOM Size | Bare `Dom\HTMLDocument` | `IndexedHtmlDocument` (Cold) | Ratio |
 | ---: | ---: | ---: | ---: |
-| **300 nodes** | `0.330 ms` | `0.405 ms` | 0.82x |
-| **600 nodes** | `0.584 ms` | `0.695 ms` | 0.84x |
-| **1,200 nodes** | `1.082 ms` | `1.249 ms` | 0.87x |
-| **2,500 nodes** | `2.389 ms` | `2.721 ms` | 0.88x |
-| **3,300 nodes** | `3.043 ms` | `3.354 ms` | 0.91x |
-| **4,700 nodes** | `4.438 ms` | `5.016 ms` | 0.88x |
+| **300 nodes** | `0.327 ms` | `0.401 ms` | 0.82x |
+| **600 nodes** | `0.582 ms` | `0.689 ms` | 0.84x |
+| **1,200 nodes** | `1.071 ms` | `1.243 ms` | 0.86x |
+| **2,500 nodes** | `2.144 ms` | `2.502 ms` | 0.86x |
+| **3,300 nodes** | `2.788 ms` | `3.172 ms` | 0.88x |
+| **4,700 nodes** | `4.494 ms` | `5.260 ms` | 0.85x |
 
-> **Why:** Cold runs include a one-time $O(N)$ upfront index walk (`~0.09 ms` at 300 nodes to `~1.0–1.4 ms` at 4,700 nodes), so repeated warm queries (especially `.class`, `#id`, and selective `:has()`/`:not()` lookups) are where indexing pays back immediately.
+> **Why:** Cold runs include a one-time $O(N)$ upfront index walk (`~0.1 ms` at 300 nodes to `~1.4 ms` at 4,700 nodes), so repeated warm queries (especially `.class`, `#id`, and selective `:has()`/`:not()` lookups) are where indexing pays back immediately.
 
 ### Incremental Mutations vs Full Rebuild (4,700-Node DOM, 200x Fragment Append + Query)
 
 | Workload | Full Rebuild (`invalidate()`) | $O(\text{subtree})$ Incremental Sync | Speedup |
 | :--- | ---: | ---: | :---: |
-| **200x fragment append + `.featured` query** | `275.91 ms` | `2.77 ms` (**0** extra rebuilds) | **99.59x** |
+| **200x fragment append + `.featured` query** | `268.48 ms` | `3.00 ms` (**0** extra rebuilds) | **89.57x** |
 
 Run locally via `composer bench`, inspect all 50 queries with `php benchmarks/bench.php --list-queries`, or see [`docs/benchmarks.md`](docs/benchmarks.md) for all 7 batch sizes (`1, 5, 10, 20, 30, 40, 50`) and the complete 50-query catalog.
+
+## Security Boundaries
+
+- **`createFromFile($path)`:** Delegates to PHP's `Dom\HTMLDocument::createFromFile()`, which honors enabled PHP stream wrappers (`http://`, `php://`, etc.). Never pass untrusted user input directly as `$path`.
+- **No HTML Sanitization:** `createFromString()`, `createFragment()`, `setInnerHtml()`, and `saveHtml()` preserve HTML5 input verbatim without XSS filtering. Sanitize untrusted markup at your application boundary.
 
 ## Documentation & Development
 

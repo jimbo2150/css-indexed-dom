@@ -32,11 +32,51 @@ final class EdgeCasesTest extends TestCase
         self::assertSame('2', $doc->getElementById('myid')?->textContent);
         self::assertNull($doc->getElementById('MYID'));
 
-        // Native DOM parity
-        self::assertSame(count($doc->document()->querySelectorAll('.foo')), $foo->length);
-        self::assertSame(count($doc->document()->querySelectorAll('#MYID')), $ids->length);
+        // Native DOM parity (element identity and order)
+        $nativeFoo = $doc->document()->querySelectorAll('.foo');
+        self::assertSame(count($nativeFoo), $foo->length);
+        foreach ($nativeFoo as $i => $el) {
+            self::assertSame($el, $foo->item($i));
+        }
+
+        $nativeIds = $doc->document()->querySelectorAll('#MYID');
+        self::assertSame(count($nativeIds), $ids->length);
+        foreach ($nativeIds as $i => $el) {
+            self::assertSame($el, $ids->item($i));
+        }
+
         self::assertSame($doc->document()->getElementById('myid'), $doc->getElementById('myid'));
         self::assertSame($doc->document()->getElementById('MYID'), $doc->getElementById('MYID'));
+    }
+
+    public function testLazyQuirksModeIdNonAsciiClassAndSvgParity(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString(
+            '<html><body><div id="MyId" class="Ä">1</div><div class="ä">2</div><svg><rect class="Box"/></svg></body></html>',
+            LIBXML_NOERROR,
+            lazyIndex: true,
+        );
+
+        // Lazy quirks-mode #id querySelector must NOT bypass to case-sensitive getElementById()
+        self::assertSame('1', $doc->querySelector('#MYID')?->textContent);
+        self::assertFalse($doc->isDirty());
+
+        // Non-ASCII class uses ASCII-only case folding in quirks mode (`\c4 ` matches `Ä`, not `ä`)
+        $nativeÄ = $doc->document()->querySelectorAll('.\c4 ');
+        $actualÄ = $doc->querySelectorAll('.\c4 ');
+        self::assertSame(1, $actualÄ->length);
+        self::assertSame(count($nativeÄ), $actualÄ->length);
+        foreach ($nativeÄ as $i => $el) {
+            self::assertSame($el, $actualÄ->item($i));
+        }
+
+        // SVG element in quirks mode
+        $nativeBox = $doc->document()->querySelectorAll('rect.box');
+        $actualBox = $doc->querySelectorAll('rect.box');
+        self::assertSame(count($nativeBox), $actualBox->length);
+        foreach ($nativeBox as $i => $el) {
+            self::assertSame($el, $actualBox->item($i));
+        }
     }
 
     public function testCommaListQuerySelectorReturnsLowestPreorderAcrossBranches(): void
@@ -97,6 +137,47 @@ final class EdgeCasesTest extends TestCase
 
         // > 32 misses with no match: returns null
         self::assertNull($doc->querySelector('div.does-not-exist span.m'));
+
+        // > 32 cumulative misses across multiple branches (20 + 20 >= 32, neither branch alone exceeds 32)
+        $cumulHtml = '<!DOCTYPE html><body><main>'
+            . str_repeat('<div class="c"><span class="a">miss</span></div>', 20)
+            . str_repeat('<div class="c"><span class="b">miss</span></div>', 20)
+            . '<div class="c hit-parent"><span class="b">found</span></div>'
+            . '</main></body>';
+        $cumulDoc = IndexedHtmlDocument::createFromString($cumulHtml);
+        self::assertSame(
+            'found',
+            $cumulDoc->querySelector('div.miss-a span.a, div.miss-b span.b, .hit-parent > span.b')?->textContent,
+        );
+    }
+
+    public function testQuerySelectorAllTier2CandidateCapFallbackAndSkippedBranchValidation(): void
+    {
+        $items = str_repeat('<div class="row"><span class="cell">ok</span></div>', 20);
+        $doc = IndexedHtmlDocument::createFromString('<!DOCTYPE html><main class="wrap">' . $items . '</main>');
+
+        // Single branch > max(4, 2% of 44) candidates falls back to native querySelectorAll
+        $single = $doc->querySelectorAll('main.wrap > div.row');
+        self::assertSame(20, $single->length);
+
+        // Cumulative multi-branch Tier 2 > limit (3 + 3 = 6 > 4, while each branch has 3 <= 4) falls back cleanly
+        $cumulDoc = IndexedHtmlDocument::createFromString(
+            '<!DOCTYPE html><main class="wrap">'
+            . str_repeat('<p class="g1">1</p>', 3)
+            . str_repeat('<p class="g2">2</p>', 3)
+            . '</main>',
+        );
+        $cumulSelector = 'main.wrap > .g1:not(.x), main.wrap > .g2:not(.x)';
+        $nativeMulti = $cumulDoc->document()->querySelectorAll($cumulSelector);
+        $multi = $cumulDoc->querySelectorAll($cumulSelector);
+        self::assertSame(count($nativeMulti), $multi->length);
+        foreach ($nativeMulti as $i => $el) {
+            self::assertSame($el, $multi->item($i));
+        }
+
+        // Branch 2 has non-empty candidates all with order >= bestOrder -> must still probe invalid syntax
+        $this->expectException(DOMException::class);
+        $doc->querySelector('main.wrap, span.cell:not-a-valid-pseudo');
     }
 
     public function testDocumentFragmentParityWithNativeFragmentQueries(): void

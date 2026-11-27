@@ -99,6 +99,13 @@ final class SelectorPlannerTest extends TestCase
         self::assertFalse($attrPrefix->nativeFallback);
         self::assertSame('a', $attrPrefix->branches[0]->tag);
 
+        // Pipe inside a quoted attribute value keeps Tier 2 ($bracketDepth > 0).
+        $attrLiteralPipe = $this->planner->plan('a[data-x="a|b"]');
+        self::assertFalse($attrLiteralPipe->nativeFallback);
+        self::assertSame('a', $attrLiteralPipe->branches[0]->tag);
+
+        // Upstream php-css-typed-om v3.0 CSSSelectorList::parseQualifiedName() rejects `lang|=` as an
+        // invalid namespace prefix, so hyphen-matched `[attr|="val"]` selectors safely fall back to Tier 3.
         $attrHyphen = $this->planner->plan('a[lang|="en"]');
         self::assertTrue($attrHyphen->nativeFallback);
 
@@ -175,17 +182,49 @@ final class SelectorPlannerTest extends TestCase
 
     public function testBoundedCacheEvictionAndOversizedSelectorBypass(): void
     {
-        for ($i = 0; $i < 300; $i++) {
+        $firstPlan = $this->planner->plan('.c0');
+        $secondPlan = $this->planner->plan('.c1');
+        self::assertSame($firstPlan, $this->planner->plan('.c0'));
+
+        for ($i = 2; $i < SelectorPlanner::MAX_CACHE_ENTRIES - 1; $i++) {
             $plan = $this->planner->plan('.c' . $i);
             self::assertFalse($plan->nativeFallback);
         }
 
-        self::assertLessThanOrEqual(256, $this->planner->cacheSize());
+        self::assertSame(SelectorPlanner::MAX_CACHE_ENTRIES - 1, $this->planner->cacheSize());
 
-        $huge = '.' . str_repeat('a', 2500);
+        // Reach cap (256), then inserting entry 257 evicts .c0 (FIFO) while retaining .c1
+        $this->planner->plan('.c255');
+        $this->planner->plan('.c256');
+        self::assertSame(SelectorPlanner::MAX_CACHE_ENTRIES, $this->planner->cacheSize());
+        self::assertSame($secondPlan, $this->planner->plan('.c1'));
+        self::assertNotSame($firstPlan, $this->planner->plan('.c0'));
+
+        // Exact 2048-byte cache boundary vs 2049-byte uncached bypass (still plannable up to 4096 bytes)
+        $exactCached = '.' . str_repeat('a', SelectorPlanner::MAX_CACHED_SELECTOR_BYTES - 1);
+        $cachedPlan = $this->planner->plan($exactCached);
+        self::assertFalse($cachedPlan->nativeFallback);
+        self::assertSame($cachedPlan, $this->planner->plan($exactCached));
+
+        $uncachedPlannable = '.' . str_repeat('b', SelectorPlanner::MAX_CACHED_SELECTOR_BYTES);
         $before = $this->planner->cacheSize();
-        $hugePlan = $this->planner->plan($huge);
-        self::assertFalse($hugePlan->nativeFallback);
+        $uncachedPlan = $this->planner->plan($uncachedPlannable);
+        self::assertFalse($uncachedPlan->nativeFallback);
         self::assertSame($before, $this->planner->cacheSize());
+        self::assertNotSame($uncachedPlan, $this->planner->plan($uncachedPlannable));
+
+        // 4096-byte plannable ceiling vs 4097-byte immediate native fallback
+        $maxPlannable = '.' . str_repeat('c', SelectorPlanner::MAX_PLANNABLE_SELECTOR_BYTES - 1);
+        self::assertFalse($this->planner->plan($maxPlannable)->nativeFallback);
+
+        $tooLarge = '.' . str_repeat('d', SelectorPlanner::MAX_PLANNABLE_SELECTOR_BYTES);
+        self::assertTrue($this->planner->plan($tooLarge)->nativeFallback);
+
+        // 64-branch ceiling vs 65-branch immediate native fallback
+        $branches64 = implode(', ', array_map(static fn(int $n): string => '.b' . $n, range(1, SelectorPlanner::MAX_PLANNABLE_BRANCHES)));
+        self::assertFalse($this->planner->plan($branches64)->nativeFallback);
+
+        $branches65 = implode(', ', array_map(static fn(int $n): string => '.b' . $n, range(1, SelectorPlanner::MAX_PLANNABLE_BRANCHES + 1)));
+        self::assertTrue($this->planner->plan($branches65)->nativeFallback);
     }
 }

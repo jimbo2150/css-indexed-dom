@@ -166,4 +166,162 @@ final class DomIndexTest extends TestCase
         self::assertSame(11, $index->elementCount());
         self::assertCount(11, $index->getClassBucket('item'));
     }
+
+    public function testNumericClassNamesDoNotCauseTypeErrorDuringSync(): void
+    {
+        $doc = HTMLDocument::createFromString('<!DOCTYPE html><div id="n" class="404">x</div>');
+        $index = new DomIndex(quirksMode: false);
+        $index->build($doc);
+
+        $div = $doc->getElementById('n');
+        self::assertNotNull($div);
+        self::assertCount(1, $index->getClassBucket('404'));
+
+        $index->syncClassTokens($div, ['404'], ['404', '123', '0']);
+        self::assertCount(1, $index->getClassBucket('123'));
+        self::assertCount(1, $index->getClassBucket('0'));
+
+        $index->syncClassTokens($div, ['404', '123', '0'], ['123']);
+        self::assertCount(0, $index->getClassBucket('404'));
+        self::assertCount(0, $index->getClassBucket('0'));
+        self::assertCount(1, $index->getClassBucket('123'));
+    }
+
+    public function testMultiLevelRemoveSubtreeInsertAndStatsCleanup(): void
+    {
+        $doc = HTMLDocument::createFromString(
+            '<!DOCTYPE html><div id="parent"><section id="victim" class="rem"><div class="a"><p class="b">1</p><span class="c">2</span></div><aside class="d">3</aside></section><footer id="survivor" class="rem">4</footer></div>',
+        );
+        $index = new DomIndex(quirksMode: false);
+        $index->build($doc);
+
+        $victim = $doc->getElementById('victim');
+        $survivor = $doc->getElementById('survivor');
+        self::assertNotNull($victim);
+        self::assertNotNull($survivor);
+
+        self::assertTrue($index->isIndexed($victim));
+        self::assertNotNull($index->preorderOf($victim));
+        self::assertSame(10, $index->elementCount());
+
+        $index->removeSubtree($victim);
+        $victim->remove();
+
+        self::assertFalse($index->isIndexed($victim));
+        self::assertNull($index->preorderOf($victim));
+        self::assertSame(5, $index->elementCount());
+        // html, head, body, div, footer = 5 tags -> after remove: section, p, span, aside removed!
+        self::assertSame(1, $index->classCount());
+        self::assertSame(5, $index->tagCount());
+        self::assertSame(2, $index->idCount());
+
+        // Insert a multi-sibling, multi-level subtree back before $survivor
+        $parent = $doc->getElementById('parent');
+        self::assertNotNull($parent);
+        $wrap = $doc->createElement('section');
+        $wrap->className = 'added';
+        $wrap->innerHTML = '<div class="nested"><span>a</span><em>b</em></div><p class="tail">c</p>';
+        $parent->insertBefore($wrap, $survivor);
+
+        self::assertTrue($index->insertSubtreesBetween($parent, null, $survivor));
+        self::assertSame(10, $index->elementCount());
+        self::assertTrue($index->isIndexed($wrap));
+        self::assertLessThan($index->preorderOf($survivor), $index->preorderOf($wrap));
+    }
+
+    public function testSharedHtmlAndForeignTagsMergedCacheMathMlAndNormalizedTagNodeList(): void
+    {
+        $doc = HTMLDocument::createFromString(
+            '<!DOCTYPE html><div class="host"><a class="h">html</a><title>DocTitle</title><svg><a class="s"><rect/></a><title>SvgTitle</title></svg><math><mi>x</mi></math></div>',
+        );
+        $index = new DomIndex(quirksMode: false);
+        $index->build($doc);
+
+        // `a` matches both HTML <a> and SVG <a> in ascending document order; `A` matches HTML <a> only
+        $allA = $index->getTagBucket('a');
+        self::assertCount(2, $allA);
+        self::assertSame(['html', ''], array_map(static fn($el): string => $el->textContent ?? '', array_values($allA)));
+        self::assertCount(2, $index->getTagBucket('a')); // hits $mergedTagCache
+        self::assertCount(1, $index->getTagBucket('A'));
+
+        // MathML foreign elements
+        self::assertCount(1, $index->getTagBucket('math'));
+        self::assertCount(1, $index->getTagBucket('mi'));
+        self::assertCount(0, $index->getTagBucket('MI'));
+
+        // HTML-only tag NodeList cache normalizes case variants into one cached snapshot
+        self::assertSame($index->getTagNodeList('div'), $index->getTagNodeList('DIV'));
+        self::assertSame($index->getTagNodeList('div'), $index->getTagNodeList('Div'));
+        self::assertNotSame($index->getTagNodeList('a'), $index->getTagNodeList('A'));
+
+        // Removing SVG <a> invalidates mergedTagCache cleanly
+        $svgA = $doc->querySelector('svg a');
+        self::assertNotNull($svgA);
+        $index->removeSubtree($svgA);
+        self::assertCount(1, $index->getTagBucket('a'));
+    }
+
+    public function testSingleBucketListCacheEvictionAndQuirksInvalidation(): void
+    {
+        $doc = HTMLDocument::createFromString(
+            '<html><body><div id="MyId" class="Foo"><span class="x">1</span></div></body></html>',
+            LIBXML_NOERROR,
+        );
+        $index = new DomIndex(quirksMode: true);
+        $index->build($doc);
+
+        $div = $doc->getElementById('MyId');
+        self::assertNotNull($div);
+
+        // Pre-cache empty ID + populated class/id snapshots in quirks mode
+        self::assertSame(0, $index->getIdNodeList('missing')->length);
+        self::assertSame(1, $index->getClassNodeList('foo')->length);
+        self::assertSame(1, $index->getIdNodeList('myid')->length);
+
+        $index->syncClassTokens($div, ['Foo'], []);
+        self::assertSame(0, $index->getClassNodeList('FOO')->length);
+
+        $index->syncId($div, 'MyId', 'Missing');
+        self::assertSame(0, $index->getIdNodeList('MYID')->length);
+        self::assertSame(1, $index->getIdNodeList('MISSING')->length);
+
+        // Exceed MAX_LIST_CACHE_ENTRIES (128) FIFO eviction
+        $firstMissingList = $index->getClassNodeList('miss-0');
+        for ($i = 1; $i <= 130; $i++) {
+            $index->getClassNodeList('miss-' . $i);
+        }
+        self::assertNotSame($firstMissingList, $index->getClassNodeList('miss-0'));
+    }
+
+    public function testBuildUsesWhatwgAsciiWhitespaceOnlyForClassTokens(): void
+    {
+        $doc = HTMLDocument::createFromString(
+            "<!DOCTYPE html><div class=\"a\tb\nc\fd\re\vf\u{00A0}g\"></div>",
+        );
+        $index = new DomIndex(quirksMode: false);
+        $index->build($doc);
+
+        foreach (['a', 'b', 'c', 'd'] as $tok) {
+            self::assertCount(1, $index->getClassBucket($tok), "Expected token '$tok'");
+        }
+        self::assertCount(0, $index->getClassBucket('e'));
+        self::assertCount(1, $index->getClassBucket("e\x0bf\xc2\xa0g"));
+    }
+
+    public function testDocumentFragmentRightEdgeOverflowTriggersFalse(): void
+    {
+        $doc = HTMLDocument::createEmpty();
+        $frag = $doc->createDocumentFragment();
+        $first = $doc->createElement('div');
+        $frag->append($first);
+
+        $hugeStride = intdiv(PHP_INT_MAX, 4);
+        $index = new DomIndex(quirksMode: false, stride: $hugeStride);
+        $index->build($frag);
+
+        // $lo = 2 * $hugeStride, availableSlots = 2 < needed (3) -> returns false
+        $next = $doc->createElement('div');
+        $frag->append($next);
+        self::assertFalse($index->insertSubtreesBetween($frag, $first, null));
+    }
 }

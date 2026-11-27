@@ -25,6 +25,9 @@ final class IndexedHtmlDocument
         $this->engine = new IndexedTreeEngine($this->document, $this->document, $lazyIndex);
     }
 
+    /**
+     * Parses an HTML5 document string verbatim (no sanitization is applied).
+     */
     public static function createFromString(
         string $source,
         int $options = 0,
@@ -37,6 +40,12 @@ final class IndexedHtmlDocument
         );
     }
 
+    /**
+     * Loads and parses an HTML5 document from `$path` via `Dom\HTMLDocument::createFromFile()`.
+     *
+     * Note: PHP stream wrappers (`http://`, `php://`, etc.) are honored by `Dom\HTMLDocument::createFromFile()`.
+     * Never pass untrusted user input directly as `$path`. HTML is parsed verbatim without sanitization.
+     */
     public static function createFromFile(
         string $path,
         int $options = 0,
@@ -66,11 +75,11 @@ final class IndexedHtmlDocument
         string $contextTag = 'div',
         bool $lazyIndex = false,
     ): IndexedDocumentFragment {
-        if ($html === null || $html === '') {
+        if ($html === null && $contextTag === 'div') {
             return IndexedDocumentFragment::fromFragment($this->document->createDocumentFragment(), $lazyIndex);
         }
 
-        return IndexedDocumentFragment::createFromString($html, $this->document, $contextTag, $lazyIndex);
+        return IndexedDocumentFragment::createFromString($html ?? '', $this->document, $contextTag, $lazyIndex);
     }
 
     public function querySelectorAll(string $selectors, ?Element $scope = null): NodeList
@@ -175,6 +184,9 @@ final class IndexedHtmlDocument
         $this->engine->replaceWith($element, ...$nodes);
     }
 
+    /**
+     * Replaces the element's HTML markup verbatim (no sanitization is applied).
+     */
     public function setInnerHtml(Element $element, string $html): void
     {
         $this->engine->setInnerHtml($element, $html);

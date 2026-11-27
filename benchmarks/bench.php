@@ -227,6 +227,7 @@ function runQueriesIndexed(IndexedHtmlDocument $doc, array $queries): void
 function measureAvgMs(callable $fn, int $iterations): float
 {
     $fn(); // warmup
+    gc_collect_cycles();
     $start = hrtime(true);
     for ($i = 0; $i < $iterations; $i++) {
         $fn();
@@ -243,6 +244,35 @@ function formatPrev(?float $prev, float $curr): string
     $ratio = $curr > 0.0 ? $prev / $curr : 0.0;
 
     return sprintf('%6.3f ms (%5.2fx)', $prev, $ratio);
+}
+
+/**
+ * @param ?array<mixed> $baseline
+ */
+function extractBaselineMs(?array $baseline, string $sizeKey, string $mode, string $queryKey): ?float
+{
+    if (!is_array($baseline)) {
+        return null;
+    }
+    $sizes = $baseline['sizes'] ?? null;
+    if (!is_array($sizes)) {
+        return null;
+    }
+    $sizeEntry = $sizes[$sizeKey] ?? null;
+    if (!is_array($sizeEntry)) {
+        return null;
+    }
+    $modeEntry = $sizeEntry[$mode] ?? null;
+    if (!is_array($modeEntry)) {
+        return null;
+    }
+    $queryEntry = $modeEntry[$queryKey] ?? null;
+    if (!is_array($queryEntry)) {
+        return null;
+    }
+    $currMs = $queryEntry['curr_ms'] ?? null;
+
+    return is_numeric($currMs) ? (float) $currMs : null;
 }
 
 $args = $argv ?? [];
@@ -320,11 +350,21 @@ foreach ($targetSizes as $size) {
                 exit(1);
             }
         } else {
-            $nCount = count($nativeDoc->querySelectorAll($selector));
-            $iCount = $indexedDoc->querySelectorAll($selector)->length;
+            $nList = $nativeDoc->querySelectorAll($selector);
+            $iList = $indexedDoc->querySelectorAll($selector);
+            $nCount = count($nList);
+            $iCount = $iList->length;
             if ($nCount !== $iCount) {
                 fwrite(STDERR, sprintf("Size %d count parity mismatch on query #%d (%s): native=%d indexed=%d\n", $size, $idx + 1, $selector, $nCount, $iCount));
                 exit(1);
+            }
+            for ($k = 0; $k < $nCount; $k++) {
+                $nPath = $nList->item($k)?->getNodePath();
+                $iPath = $iList->item($k)?->getNodePath();
+                if ($nPath !== $iPath) {
+                    fwrite(STDERR, sprintf("Size %d path parity mismatch on query #%d (%s) at index %d: native=%s indexed=%s\n", $size, $idx + 1, $selector, $k, $nPath ?? 'null', $iPath ?? 'null'));
+                    exit(1);
+                }
             }
         }
     }
@@ -378,9 +418,7 @@ foreach ($targetSizes as $size) {
         $k = (string) $count;
         $bare = $warmResults[$k]['bare_ms'];
         $curr = $warmResults[$k]['curr_ms'];
-        $prevVal = is_array($previous) && isset($previous['sizes'][$sizeKey]['warm'][$k]['curr_ms']) && is_numeric($previous['sizes'][$sizeKey]['warm'][$k]['curr_ms'])
-            ? (float) $previous['sizes'][$sizeKey]['warm'][$k]['curr_ms']
-            : null;
+        $prevVal = extractBaselineMs($previous, $sizeKey, 'warm', $k);
         $speedup = $curr > 0.0 ? $bare / $curr : 0.0;
         echo sprintf("%-8s | %9.3f ms | %s | %9.3f ms | %6.2fx\n", $count === 1 ? '1 (.cls)' : (string) $count, $bare, formatPrev($prevVal, $curr), $curr, $speedup);
     }
@@ -392,9 +430,7 @@ foreach ($targetSizes as $size) {
         $k = (string) $count;
         $bare = $e2eResults[$k]['bare_ms'];
         $curr = $e2eResults[$k]['curr_ms'];
-        $prevVal = is_array($previous) && isset($previous['sizes'][$sizeKey]['e2e'][$k]['curr_ms']) && is_numeric($previous['sizes'][$sizeKey]['e2e'][$k]['curr_ms'])
-            ? (float) $previous['sizes'][$sizeKey]['e2e'][$k]['curr_ms']
-            : null;
+        $prevVal = extractBaselineMs($previous, $sizeKey, 'e2e', $k);
         $speedup = $curr > 0.0 ? $bare / $curr : 0.0;
         echo sprintf("%-8s | %9.3f ms | %s | %9.3f ms | %6.2fx\n", $count === 1 ? '1 (.cls)' : (string) $count, $bare, formatPrev($prevVal, $curr), $curr, $speedup);
     }
@@ -410,12 +446,15 @@ foreach ($targetSizes as $size) {
 
 // 200x incremental fragment append + .featured query on the 4700-node DOM
 $mutHtml = buildModernWebsiteHtml(4700);
+$fragHtml = '<article class="card featured"><span class="badge">new</span></article>';
+
 $mutIndexed = IndexedHtmlDocument::createFromString($mutHtml);
 $feed = $mutIndexed->getElementById('feed');
 assert($feed !== null);
+gc_collect_cycles();
 $incStart = hrtime(true);
 for ($i = 0; $i < 200; $i++) {
-    $frag = $mutIndexed->createFragment('<article class="card featured"><span class="badge">new</span></article>');
+    $frag = $mutIndexed->createFragment($fragHtml);
     $mutIndexed->append($feed, $frag);
     $mutIndexed->querySelectorAll('.featured');
 }
@@ -424,15 +463,26 @@ $incMs = (hrtime(true) - $incStart) / 1_000_000.0;
 $rebDoc = IndexedHtmlDocument::createFromString($mutHtml);
 $rebFeed = $rebDoc->getElementById('feed');
 assert($rebFeed !== null);
+$rawOwner = $rebDoc->document();
+gc_collect_cycles();
 $rebStart = hrtime(true);
 for ($i = 0; $i < 200; $i++) {
-    $art = $rebDoc->document()->createElement('article');
-    $art->className = 'card featured';
-    $rebFeed->append($art);
+    $ctx = $rawOwner->createElement('div');
+    $ctx->innerHTML = $fragHtml;
+    $rawFrag = $rawOwner->createDocumentFragment();
+    while ($ctx->firstChild !== null) {
+        $rawFrag->appendChild($ctx->firstChild);
+    }
+    $rebFeed->append($rawFrag);
     $rebDoc->invalidate();
     $rebDoc->querySelectorAll('.featured');
 }
 $rebMs = (hrtime(true) - $rebStart) / 1_000_000.0;
+
+if ($mutIndexed->querySelectorAll('.featured')->length !== $rebDoc->querySelectorAll('.featured')->length) {
+    fwrite(STDERR, "Mutation benchmark .featured parity mismatch\n");
+    exit(1);
+}
 
 echo "\n" . str_repeat('=', 96) . "\n";
 echo sprintf(

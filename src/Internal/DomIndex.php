@@ -74,7 +74,7 @@ final class DomIndex
         $this->stride = $stride ?? (PHP_INT_SIZE >= 8 ? 1_000_000_007 : 257);
     }
 
-    public function build(HTMLDocument|DocumentFragment|Element $root): void
+    public function build(HTMLDocument|DocumentFragment $root): void
     {
         $this->preorder = [];
         $this->subtreeEnd = [];
@@ -300,7 +300,8 @@ final class DomIndex
 
     public function getTagNodeList(string $tag): NodeList
     {
-        $key = 't:' . $tag;
+        $lower = strtolower($tag);
+        $key = isset($this->foreignByTag[$tag]) ? 'tf:' . $tag : 'th:' . $lower;
         if (isset($this->singleBucketListCache[$key])) {
             return $this->singleBucketListCache[$key];
         }
@@ -377,26 +378,28 @@ final class DomIndex
             return;
         }
 
+        /** @var array<array-key, string> $oldKeys */
         $oldKeys = [];
         foreach ($oldTokens as $token) {
             $key = $this->quirksMode ? strtolower($token) : $token;
-            $oldKeys[$key] = true;
+            $oldKeys[$key] = $key;
         }
 
+        /** @var array<array-key, string> $newKeys */
         $newKeys = [];
         foreach ($newTokens as $token) {
             $key = $this->quirksMode ? strtolower($token) : $token;
-            $newKeys[$key] = true;
+            $newKeys[$key] = $key;
         }
 
-        foreach (array_diff_key($oldKeys, $newKeys) as $removedKey => $_) {
+        foreach (array_diff_key($oldKeys, $newKeys) as $removedKey) {
             unset($this->byClass[$removedKey][$order], $this->singleBucketListCache['c:' . $removedKey]);
             if (($this->byClass[$removedKey] ?? []) === []) {
                 unset($this->byClass[$removedKey], $this->unsortedClassBuckets[$removedKey]);
             }
         }
 
-        foreach (array_diff_key($newKeys, $oldKeys) as $addedKey => $_) {
+        foreach (array_diff_key($newKeys, $oldKeys) as $addedKey) {
             unset($this->singleBucketListCache['c:' . $addedKey]);
             $this->insertIntoBucket($this->byClass, $this->unsortedClassBuckets, $addedKey, $order, $element);
         }
@@ -478,8 +481,11 @@ final class DomIndex
     /**
      * Incrementally indexes newly inserted Element subtrees between `$anchorBefore` and `$anchorAfter`.
      *
-     * Returns `false` if the local Euler timestamp gap is exhausted (or right-edge extension would
-     * overflow), signaling the caller to trigger an amortized O(1) full rebuild.
+     * Edge appends and prepends are amortized O(1) via `APPEND_STEP_CAP` and fragment root extension.
+     * Repeated single-element insertions at the exact same interior midpoint bisect the gap and will
+     * exhaust a 64-bit stride after ~19 consecutive inserts (~5 on 32-bit), returning `false` so the
+     * caller triggers a full rebuild; callers doing bulk midpoint edits should batch via a
+     * `DocumentFragment` or `invalidate()`.
      */
     public function insertSubtreesBetween(HTMLDocument|DocumentFragment|Element $parent, ?Element $anchorBefore, ?Element $anchorAfter): bool
     {
@@ -703,7 +709,7 @@ final class DomIndex
     private function cacheSingleBucketList(string $key, NodeList $list): NodeList
     {
         if (count($this->singleBucketListCache) >= self::MAX_LIST_CACHE_ENTRIES) {
-            array_shift($this->singleBucketListCache);
+            unset($this->singleBucketListCache[array_key_first($this->singleBucketListCache)]);
         }
 
         return $this->singleBucketListCache[$key] = $list;

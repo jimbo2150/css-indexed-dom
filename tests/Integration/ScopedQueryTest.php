@@ -33,11 +33,13 @@ final class ScopedQueryTest extends TestCase
         self::assertSame(['1', '2'], array_map(static fn($el): string => $el->textContent ?? '', $items->toArray()));
         self::assertSame('1', $doc->querySelector('main.ctx .item', $s1)?->textContent);
 
-        // Native parity on scoped queries
-        self::assertSame(
-            $s1->querySelectorAll('main.ctx .item')->length,
-            $items->length,
-        );
+        // Native parity (element identity) on scoped queries
+        $nativeItems = $s1->querySelectorAll('main.ctx .item');
+        self::assertSame($nativeItems->length, $items->length);
+        foreach ($nativeItems as $i => $el) {
+            self::assertSame($el, $items->item($i));
+        }
+        self::assertSame($s1->querySelector('main.ctx .item'), $doc->querySelector('main.ctx .item', $s1));
     }
 
     public function testEmptyScopeStillValidatesTier2Syntax(): void
@@ -49,8 +51,16 @@ final class ScopedQueryTest extends TestCase
         self::assertSame(0, $doc->querySelectorAll('.missing', $leaf)->length);
         self::assertNull($doc->querySelector('div > .missing', $leaf));
 
+        $threwAll = false;
+        try {
+            $doc->querySelectorAll('div:not-a-real-pseudo', $leaf);
+        } catch (DOMException) {
+            $threwAll = true;
+        }
+        self::assertTrue($threwAll);
+
         $this->expectException(DOMException::class);
-        $doc->querySelectorAll('div:not-a-real-pseudo', $leaf);
+        $doc->querySelector('div:not-a-real-pseudo', $leaf);
     }
 
     public function testDetachedOwnedScopeDelegatesToNativeWithoutIndexRebuild(): void
@@ -71,7 +81,15 @@ final class ScopedQueryTest extends TestCase
         $foreign = $doc2->getElementById('foreign');
         self::assertNotNull($foreign);
 
+        $threwAll = false;
+        try {
+            $doc1->querySelectorAll('div', $foreign);
+        } catch (InvalidArgumentException) {
+            $threwAll = true;
+        }
+        self::assertTrue($threwAll);
+
         $this->expectException(InvalidArgumentException::class);
-        $doc1->querySelectorAll('div', $foreign);
+        $doc1->querySelector('div', $foreign);
     }
 }

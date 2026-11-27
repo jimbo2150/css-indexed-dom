@@ -6,6 +6,9 @@
          failOnWarning="true"
          failOnNotice="true"
          failOnDeprecation="true"
+         failOnRisky="true"
+         failOnPhpunitDeprecation="true"
+         beStrictAboutOutputDuringTests="true"
          cacheDirectory=".phpunit.cache">
     <testsuites>
         <testsuite name="Unit">

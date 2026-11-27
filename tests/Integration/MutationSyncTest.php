@@ -7,6 +7,7 @@ namespace Jimbo2150\CssIndexedDom\Tests\Integration;
 use DOMException;
 use InvalidArgumentException;
 use Jimbo2150\CssIndexedDom\IndexedHtmlDocument;
+use Jimbo2150\CssIndexedDom\Internal\IndexedTreeEngine;
 use PHPUnit\Framework\TestCase;
 
 final class MutationSyncTest extends TestCase
@@ -250,5 +251,230 @@ final class MutationSyncTest extends TestCase
         $doc->remove($newDiv);
         self::assertSame(1, $doc->querySelectorAll('div')->length);
         self::assertSame(1, $doc->querySelectorAll('.tag')->length);
+    }
+
+    public function testNumericClassesToggleForceAndIdAttributeRemovalSyncCleanly(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString('<!DOCTYPE html><div id="p" class="404">x</div>');
+        $p = $doc->getElementById('p');
+        self::assertNotNull($p);
+
+        $doc->addClass($p, '500');
+        self::assertSame($p, $doc->querySelector('.\34 04'));
+        self::assertSame($p, $doc->querySelector('.\35 00'));
+
+        $doc->removeClass($p, '404');
+        self::assertNull($doc->querySelector('.\34 04'));
+        self::assertSame($p, $doc->querySelector('.\35 00'));
+
+        $doc->setAttribute($p, 'class', '123');
+        self::assertNull($doc->querySelector('.\35 00'));
+        self::assertSame($p, $doc->querySelector('.\31 23'));
+
+        // Forced toggleClass(true / false)
+        self::assertTrue($doc->toggleClass($p, 'forced', true));
+        self::assertTrue($doc->toggleClass($p, 'forced', true));
+        self::assertSame(1, $doc->querySelectorAll('.forced')->length);
+        self::assertFalse($doc->toggleClass($p, 'forced', false));
+        self::assertFalse($doc->toggleClass($p, 'forced', false));
+        self::assertSame(0, $doc->querySelectorAll('.forced')->length);
+
+        // removeAttribute('id') & toggleAttribute('class'|'id')
+        $doc->removeAttribute($p, 'id');
+        self::assertNull($doc->getElementById('p'));
+        self::assertNull($doc->querySelector('#p'));
+
+        self::assertFalse($doc->toggleAttribute($p, 'class', false));
+        self::assertSame(0, $doc->querySelectorAll('.\31 23')->length);
+
+        self::assertTrue($doc->toggleAttribute($p, 'id', true));
+        $doc->setAttribute($p, 'id', 'restored');
+        self::assertSame($p, $doc->getElementById('restored'));
+        self::assertFalse($doc->toggleAttribute($p, 'id'));
+        self::assertNull($doc->getElementById('restored'));
+    }
+
+    public function testExternalIndexedFragmentMutatedAsParentIsInvalidatedCleanly(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString('<!DOCTYPE html><div id="host"></div>');
+
+        $frag = $doc->createFragment('<p class="old">old</p>');
+        self::assertFalse($frag->isDirty());
+        self::assertSame(1, $frag->querySelectorAll('.old')->length);
+
+        $added = $doc->document()->createElement('span');
+        $added->className = 'added';
+        $doc->append($frag, $added);
+        self::assertTrue($frag->isDirty());
+        self::assertSame(1, $frag->querySelectorAll('.added')->length);
+
+        $doc->prepend($frag, 'text', $doc->document()->createElement('em'));
+        self::assertTrue($frag->isDirty());
+        self::assertSame(1, $frag->querySelectorAll('em')->length);
+
+        $oldP = $frag->querySelector('.old');
+        self::assertNotNull($oldP);
+        $rep = $doc->document()->createElement('strong');
+        $rep->className = 'rep';
+        $doc->replaceChild($frag, $rep, $oldP);
+        self::assertTrue($frag->isDirty());
+        self::assertSame(0, $frag->querySelectorAll('.old')->length);
+        self::assertSame(1, $frag->querySelectorAll('.rep')->length);
+
+        $beforeNode = $doc->document()->createElement('b');
+        $beforeNode->className = 'before';
+        $doc->insertBefore($frag, $beforeNode, $rep);
+        self::assertTrue($frag->isDirty());
+        self::assertSame(1, $frag->querySelectorAll('.before')->length);
+
+        $doc->replaceChildren($frag);
+        self::assertTrue($frag->isDirty());
+        self::assertSame(0, $frag->querySelectorAll('*')->length);
+
+        // Same across two fragments owned by the same document
+        $fragA = $doc->createFragment('<i class="src">i</i>');
+        $fragB = $doc->createFragment('<u class="dst">u</u>');
+        $fragA->append($fragB, $doc->document()->createElement('s'));
+        self::assertTrue($fragB->isDirty());
+        self::assertSame(1, $fragB->querySelectorAll('s')->length);
+
+        // Exception atomicity: failed mutation leaves external fragment clean
+        $fragC = $doc->createFragment('<div class="safe">safe</div>');
+        $safe = $fragC->querySelector('.safe');
+        self::assertNotNull($safe);
+        $caught = false;
+        try {
+            $doc->append($fragC, $fragC->fragment());
+        } catch (DOMException) {
+            $caught = true;
+        }
+        self::assertTrue($caught);
+        self::assertFalse($fragC->isDirty());
+        self::assertSame($safe, $fragC->querySelector('.safe'));
+    }
+
+    public function testSetInnerHtmlSelfAnchoredMovesAndTextCommentReferences(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString(
+            '<!DOCTYPE html><main id="m"><section id="s1" class="box"><p class="k">1</p></section><section id="s2" class="box"><p class="k">2</p></section><section id="s3" class="box"><p class="k">3</p></section></main>',
+        );
+        $main = $doc->getElementById('m');
+        $s1 = $doc->getElementById('s1');
+        $s2 = $doc->getElementById('s2');
+        $s3 = $doc->getElementById('s3');
+        self::assertNotNull($main);
+        self::assertNotNull($s1);
+        self::assertNotNull($s2);
+        self::assertNotNull($s3);
+
+        // Self-anchored no-op/reinsert moves preserve index order and scoped queries
+        $doc->before($s1, $s1);
+        $doc->after($s2, $s2);
+        $doc->insertBefore($main, $s3, $s3);
+        $doc->replaceWith($s2, $s2);
+
+        // Reorder connected subtrees: move s3 before s1
+        $doc->before($s1, $s3);
+        self::assertSame(['3', '1', '2'], array_map(static fn($el): string => $el->textContent ?? '', $doc->querySelectorAll('#m > section > p.k')->toArray()));
+        self::assertSame('3', $doc->querySelector('p.k', $s3)?->textContent);
+
+        // Text/Comment/string args & reference nodes
+        $comment = $doc->document()->createComment('marker');
+        $text = $doc->document()->createTextNode('txt');
+        $doc->insertBefore($main, $comment, $s1);
+        $doc->insertBefore($main, $text, $comment);
+        $doc->append($main, 'plain-text');
+        $inserted = $doc->document()->createElement('section');
+        $inserted->className = 'via-comment';
+        $inserted->textContent = 'mid';
+        $doc->insertBefore($main, $inserted, $comment);
+        self::assertSame('mid', $doc->querySelector('.via-comment')?->textContent);
+        $doc->replaceChild($main, $doc->document()->createComment('replaced'), $text);
+
+        // setInnerHtml replacing existing nested element children, then clearing to '', then on detached element
+        $doc->setInnerHtml($s1, '<div class="fresh"><span class="inner">updated</span></div>');
+        self::assertSame(1, $doc->querySelectorAll('#s1 .inner')->length);
+        self::assertSame('updated', $doc->querySelector('span.inner', $s1)?->textContent);
+
+        $doc->setInnerHtml($s1, '');
+        self::assertSame(0, $doc->querySelectorAll('#s1 *')->length);
+
+        $detached = $doc->document()->createElement('div');
+        $doc->setInnerHtml($detached, '<span class="detached">no-index</span>');
+        self::assertSame(0, $doc->querySelectorAll('.detached')->length);
+        self::assertSame(1, $doc->indexStats()->rebuildCount);
+    }
+
+    public function testDocumentRootCommentMutationSkipsRebuildWhileStrideExhaustionAndLazyStayAccurate(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString('<!DOCTYPE html><main id="m"><p class="n">1</p><p class="n">9</p></main>');
+        $comment = $doc->document()->createComment('top-level');
+        $doc->append($doc->document(), $comment);
+        self::assertSame(1, $doc->indexStats()->rebuildCount);
+
+        // End-to-end IndexedTreeEngine gap exhaustion triggers automatic rebuild cleanly
+        $tinyDoc = \Dom\HTMLDocument::createFromString('<!DOCTYPE html><div id="r"><p class="x">1</p><p class="x">9</p></div>');
+        $engine = new IndexedTreeEngine($tinyDoc, $tinyDoc, lazyIndex: false, stride: 8);
+        $rootDiv = $engine->getElementById('r');
+        self::assertNotNull($rootDiv);
+        $lastP = $rootDiv->lastElementChild;
+        self::assertNotNull($lastP);
+
+        for ($i = 0; $i < 6; $i++) {
+            $p = $tinyDoc->createElement('p');
+            $p->className = 'x';
+            $p->textContent = (string) ($i + 2);
+            $engine->insertBefore($rootDiv, $p, $lastP);
+        }
+        self::assertGreaterThan(1, $engine->indexStats()->rebuildCount);
+        self::assertSame(8, $engine->querySelectorAll('.x')->length);
+
+        // Lazy mode mutations do not trigger premature index builds
+        $lazy = IndexedHtmlDocument::createFromString('<!DOCTYPE html><div id="l" class="a">1</div>', lazyIndex: true);
+        $el = $lazy->document()->getElementById('l');
+        self::assertNotNull($el);
+        $lazy->addClass($el, 'b');
+        $lazy->setAttribute($el, 'id', 'l2');
+        $lazy->append($el, $lazy->document()->createElement('span'));
+        $lazy->setInnerHtml($el, '<em class="k">ok</em>');
+        self::assertTrue($lazy->isDirty());
+        self::assertSame(0, $lazy->indexStats()->rebuildCount);
+        self::assertSame('ok', $lazy->querySelector('#l2.a.b > em.k')?->textContent);
+        self::assertSame(1, $lazy->indexStats()->rebuildCount);
+    }
+
+    public function testForeignDocumentOwnershipIsRejectedAcrossMutationMethods(): void
+    {
+        $doc1 = IndexedHtmlDocument::createFromString('<!DOCTYPE html><div id="a"><span id="child"></span></div>');
+        $doc2 = IndexedHtmlDocument::createFromString('<!DOCTYPE html><div id="b"><span id="fchild"></span></div>');
+
+        $a = $doc1->getElementById('a');
+        $child = $doc1->getElementById('child');
+        $b = $doc2->getElementById('b');
+        $fChild = $doc2->getElementById('fchild');
+        self::assertNotNull($a);
+        self::assertNotNull($child);
+        self::assertNotNull($b);
+        self::assertNotNull($fChild);
+        $foreignFrag = $doc2->createFragment('<p>x</p>');
+
+        $cases = [
+            static fn() => $doc1->append($foreignFrag, 'x'),
+            static fn() => $doc1->append($doc2->document(), 'x'),
+            static fn() => $doc1->append($b, 'x'),
+            static fn() => $doc1->append($a, $foreignFrag),
+            static fn() => $doc1->insertBefore($a, $doc1->document()->createElement('i'), $fChild),
+            static fn() => $doc1->replaceChild($a, $foreignFrag, $child),
+        ];
+
+        foreach ($cases as $idx => $call) {
+            $threw = false;
+            try {
+                $call();
+            } catch (InvalidArgumentException) {
+                $threw = true;
+            }
+            self::assertTrue($threw, "Expected InvalidArgumentException for case #$idx");
+        }
     }
 }

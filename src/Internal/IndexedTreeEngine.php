@@ -129,6 +129,7 @@ final class IndexedTreeEngine
             self::TIER2_FALLBACK_MAX_FLOOR,
             (int) ($index->elementCount() * self::TIER2_FALLBACK_RATIO),
         );
+        $totalTier2Candidates = 0;
 
         foreach ($plan->branches as $branch) {
             if ($scope === null && !$isMultiBranch && $branch->isPureSimple) {
@@ -154,7 +155,8 @@ final class IndexedTreeEngine
             }
 
             $candidateCount = count($candidates);
-            if ($candidateCount > $fallbackLimit) {
+            $totalTier2Candidates += $candidateCount;
+            if ($totalTier2Candidates > $fallbackLimit) {
                 return NodeList::fromQueryResult(($scope ?? $this->root)->querySelectorAll($selectors));
             }
 
@@ -265,6 +267,7 @@ final class IndexedTreeEngine
 
         $bestOrder = null;
         $bestElement = null;
+        $missCount = 0;
 
         foreach ($plan->branches as $branch) {
             $candidates = $this->resolveSubjectCandidates($index, $branch, $bounds);
@@ -282,7 +285,6 @@ final class IndexedTreeEngine
             }
 
             $calledMatches = false;
-            $missCount = 0;
             foreach ($candidates as $order => $element) {
                 if ($bestOrder !== null && $order >= $bestOrder) {
                     break;
@@ -405,9 +407,9 @@ final class IndexedTreeEngine
         HTMLDocument|DocumentFragment|Element|IndexedDocumentFragment $parent,
         Node|IndexedDocumentFragment|string ...$nodes,
     ): void {
-        $parentNode = $this->unwrapParent($parent);
-        $emptiedFragments = [];
-        $nativeNodes = $this->unwrapNodes($nodes, $emptiedFragments);
+        $invalidatedFragments = [];
+        $parentNode = $this->unwrapParent($parent, $invalidatedFragments);
+        $nativeNodes = $this->unwrapNodes($nodes, $invalidatedFragments);
         $moved = $this->collectMovedElements($nativeNodes);
         $excluded = $this->buildExcludedOidMap($moved, []);
 
@@ -415,16 +417,16 @@ final class IndexedTreeEngine
 
         $parentNode->append(...$nativeNodes);
 
-        $this->finalizeStructuralMutation($parentNode, $anchorBefore, null, [], $moved, $emptiedFragments);
+        $this->finalizeStructuralMutation($parentNode, $anchorBefore, null, [], $moved, $invalidatedFragments);
     }
 
     public function prepend(
         HTMLDocument|DocumentFragment|Element|IndexedDocumentFragment $parent,
         Node|IndexedDocumentFragment|string ...$nodes,
     ): void {
-        $parentNode = $this->unwrapParent($parent);
-        $emptiedFragments = [];
-        $nativeNodes = $this->unwrapNodes($nodes, $emptiedFragments);
+        $invalidatedFragments = [];
+        $parentNode = $this->unwrapParent($parent, $invalidatedFragments);
+        $nativeNodes = $this->unwrapNodes($nodes, $invalidatedFragments);
         $moved = $this->collectMovedElements($nativeNodes);
         $excluded = $this->buildExcludedOidMap($moved, []);
 
@@ -432,22 +434,22 @@ final class IndexedTreeEngine
 
         $parentNode->prepend(...$nativeNodes);
 
-        $this->finalizeStructuralMutation($parentNode, null, $anchorAfter, [], $moved, $emptiedFragments);
+        $this->finalizeStructuralMutation($parentNode, null, $anchorAfter, [], $moved, $invalidatedFragments);
     }
 
     public function replaceChildren(
         HTMLDocument|DocumentFragment|Element|IndexedDocumentFragment $parent,
         Node|IndexedDocumentFragment|string ...$nodes,
     ): void {
-        $parentNode = $this->unwrapParent($parent);
-        $emptiedFragments = [];
-        $nativeNodes = $this->unwrapNodes($nodes, $emptiedFragments);
+        $invalidatedFragments = [];
+        $parentNode = $this->unwrapParent($parent, $invalidatedFragments);
+        $nativeNodes = $this->unwrapNodes($nodes, $invalidatedFragments);
         $moved = $this->collectMovedElements($nativeNodes);
         $oldChildren = $this->collectDirectElementChildren($parentNode);
 
         $parentNode->replaceChildren(...$nativeNodes);
 
-        $this->finalizeStructuralMutation($parentNode, null, null, $oldChildren, $moved, $emptiedFragments);
+        $this->finalizeStructuralMutation($parentNode, null, null, $oldChildren, $moved, $invalidatedFragments);
     }
 
     public function insertBefore(
@@ -455,13 +457,13 @@ final class IndexedTreeEngine
         Node|IndexedDocumentFragment $node,
         ?Node $child = null,
     ): Node {
-        $parentNode = $this->unwrapParent($parent);
+        $invalidatedFragments = [];
+        $parentNode = $this->unwrapParent($parent, $invalidatedFragments);
         if ($child !== null) {
             $this->assertOwnedNode($child, 'Reference node');
         }
 
-        $emptiedFragments = [];
-        $nativeNode = $this->unwrapSingleNode($node, $emptiedFragments);
+        $nativeNode = $this->unwrapSingleNode($node, $invalidatedFragments);
         $moved = $nativeNode instanceof Element && $this->index?->isIndexed($nativeNode) === true
             ? [$nativeNode]
             : [];
@@ -480,7 +482,7 @@ final class IndexedTreeEngine
 
         $result = $parentNode->insertBefore($nativeNode, $child);
 
-        $this->finalizeStructuralMutation($parentNode, $anchorBefore, $anchorAfter, [], $moved, $emptiedFragments);
+        $this->finalizeStructuralMutation($parentNode, $anchorBefore, $anchorAfter, [], $moved, $invalidatedFragments);
 
         return $result;
     }
@@ -490,11 +492,11 @@ final class IndexedTreeEngine
         Node|IndexedDocumentFragment $node,
         Node $child,
     ): Node {
-        $parentNode = $this->unwrapParent($parent);
+        $invalidatedFragments = [];
+        $parentNode = $this->unwrapParent($parent, $invalidatedFragments);
         $this->assertOwnedNode($child, 'Replaced child node');
 
-        $emptiedFragments = [];
-        $nativeNode = $this->unwrapSingleNode($node, $emptiedFragments);
+        $nativeNode = $this->unwrapSingleNode($node, $invalidatedFragments);
         $moved = $nativeNode instanceof Element && $this->index?->isIndexed($nativeNode) === true
             ? [$nativeNode]
             : [];
@@ -510,7 +512,7 @@ final class IndexedTreeEngine
 
         $result = $parentNode->replaceChild($nativeNode, $child);
 
-        $this->finalizeStructuralMutation($parentNode, $anchorBefore, $anchorAfter, $oldRemoved, $moved, $emptiedFragments);
+        $this->finalizeStructuralMutation($parentNode, $anchorBefore, $anchorAfter, $oldRemoved, $moved, $invalidatedFragments);
 
         return $result;
     }
@@ -725,6 +727,15 @@ final class IndexedTreeEngine
         }
 
         if ($parentNode === $this->root && $this->root instanceof HTMLDocument) {
+            $documentElement = $this->root->documentElement;
+            if (
+                $oldRemovedRoots === []
+                && $moved === []
+                && ($documentElement === null || $this->index->isIndexed($documentElement))
+            ) {
+                return;
+            }
+
             $this->rebuild();
 
             return;
@@ -751,12 +762,19 @@ final class IndexedTreeEngine
         throw new InvalidArgumentException('Parent node must be a document, fragment, or element.');
     }
 
+    /**
+     * @param list<IndexedDocumentFragment> $invalidatedFragments
+     */
     private function unwrapParent(
         HTMLDocument|DocumentFragment|Element|IndexedDocumentFragment $parent,
+        array &$invalidatedFragments,
     ): HTMLDocument|DocumentFragment|Element {
         if ($parent instanceof IndexedDocumentFragment) {
             if ($parent->document() !== $this->document) {
                 throw new InvalidArgumentException('Parent fragment does not belong to this document.');
+            }
+            if ($parent->fragment() !== $this->root) {
+                $invalidatedFragments[] = $parent;
             }
 
             return $parent->fragment();

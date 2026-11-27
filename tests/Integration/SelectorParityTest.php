@@ -21,17 +21,21 @@ final class SelectorParityTest extends TestCase
         <section id="dup" class="card featured">
             <h2 class="title bg-red-500/50 123">Title</h2>
             <p class="body" lang="en-US">First paragraph</p>
-            <p class="body muted" data-role="summary">Second paragraph</p>
+            <p class="body muted" data-role="Summary">Second paragraph</p>
             <ul class="list">
                 <li class="item active">One</li>
                 <li class="item">Two</li>
                 <li class="item disabled">Three</li>
             </ul>
+            <div class="__WS_CLASS__">WS</div>
         </section>
+        <a class="shared-link" href="#doc">DocLink</a>
         <svg viewBox="0 0 100 100" class="icon">
+            <title>SvgTitle</title>
+            <a class="shared-link"><rect class="box card" width="10" height="10"/></a>
             <linearGradient id="grad1"><stop offset="0%"/></linearGradient>
-            <rect class="box card" width="10" height="10"/>
         </svg>
+        <math><mi>x</mi></math>
     </main>
 </body>
 </html>
@@ -61,7 +65,24 @@ HTML;
             'is forgiving' => ':is(.hero, .nonexistent, li.active)',
             'where forgiving' => ':where(.hdr, .title)',
             'attr hyphen' => 'p[lang|="en"]',
-            'attr exact' => 'p[data-role="summary"]',
+            'attr exact' => 'p[data-role="Summary"]',
+            'attr case-insensitive' => 'p[data-role="summary" i]',
+            'attr case-sensitive' => 'p[data-role="summary" s]',
+            'nth-child of' => 'ul.list > li:nth-child(2n+1 of .item)',
+            'nth-last-child of' => 'ul.list > li:nth-last-child(1 of .item)',
+            'multi-arg not' => 'li.item:not(.active, .disabled)',
+            'has adjacent sibling' => 'p.body:has(+ p.muted)',
+            'has general sibling' => 'h2.title:has(~ ul.list)',
+            'forgiving is invalid' => ':is(.hero, ???, li.active)',
+            'forgiving where invalid' => ':where(123invalid, .title)',
+            'overlapping comma list' => 'li.item, li.active, .item.disabled',
+            'impossible double id' => '#app#dup',
+            'shared html and svg tag lower' => 'a',
+            'shared html and svg tag upper' => 'A',
+            'shared html and svg title' => 'title',
+            'mathml tags' => 'math mi',
+            'class ws ascii vs v and nbsp' => '.ws-d',
+            'class ws vertical tab not split' => '.ws-e',
             'svg exact camelCase' => 'svg[viewBox] linearGradient',
             'svg wrong case' => 'svg[viewbox] lineargradient',
             'svg tag + class' => 'rect.box',
@@ -83,7 +104,12 @@ HTML;
     #[DataProvider('selectorProvider')]
     public function testQuerySelectorAndAllMatchNativeHtmlDocumentExactly(string $selector): void
     {
-        $indexed = IndexedHtmlDocument::createFromString(self::FIXTURE_HTML);
+        $html = str_replace(
+            '__WS_CLASS__',
+            "ws-a\tws-b\nws-c\fws-d\rws-e\vws-f\u{00A0}ws-g",
+            self::FIXTURE_HTML,
+        );
+        $indexed = IndexedHtmlDocument::createFromString($html);
         $native = $indexed->document();
 
         try {

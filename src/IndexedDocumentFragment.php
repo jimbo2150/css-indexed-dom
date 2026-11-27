@@ -33,6 +33,9 @@ final class IndexedDocumentFragment
         $this->engine = new IndexedTreeEngine($this->document, $this->fragment, $lazyIndex);
     }
 
+    /**
+     * Parses HTML markup in the context of `$contextTag` verbatim (no sanitization is applied).
+     */
     public static function createFromString(
         string $html,
         ?HTMLDocument $ownerDocument = null,
@@ -41,9 +44,9 @@ final class IndexedDocumentFragment
     ): self {
         $owner = $ownerDocument ?? HTMLDocument::createEmpty();
         $fragment = $owner->createDocumentFragment();
+        $context = $owner->createElement($contextTag);
 
         if ($html !== '') {
-            $context = $owner->createElement($contextTag);
             $context->innerHTML = $html;
             while ($context->firstChild !== null) {
                 $fragment->appendChild($context->firstChild);
@@ -155,6 +158,9 @@ final class IndexedDocumentFragment
         $this->engine->replaceWith($element, ...$nodes);
     }
 
+    /**
+     * Replaces the element's HTML markup verbatim (no sanitization is applied).
+     */
     public function setInnerHtml(Element $element, string $html): void
     {
         $this->engine->setInnerHtml($element, $html);

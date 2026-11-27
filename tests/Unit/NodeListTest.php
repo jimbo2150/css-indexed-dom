@@ -8,6 +8,7 @@ use BadMethodCallException;
 use Dom\HTMLDocument;
 use Jimbo2150\CssIndexedDom\NodeList;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
 
 final class NodeListTest extends TestCase
 {
@@ -93,6 +94,43 @@ final class NodeListTest extends TestCase
 
         $this->expectException(BadMethodCallException::class);
         $list[0] = $div;
+    }
+
+    public function testFromNativeFiltersNonElementsAndTakesImmutableSnapshotOfLiveChildNodes(): void
+    {
+        $doc = HTMLDocument::createFromString('<!DOCTYPE html><body>text<!-- comment --><p>1</p><span>2</span></body>');
+        $body = $doc->body;
+        self::assertNotNull($body);
+
+        $list = NodeList::fromNative($body->childNodes);
+        self::assertSame(2, $list->length);
+        self::assertSame('P', $list->item(0)?->tagName);
+        self::assertSame('SPAN', $list->item(1)?->tagName);
+
+        // Mutating the underlying DOM after snapshot does not change the NodeList
+        $body->append($doc->createElement('div'));
+        self::assertSame(2, $list->length);
+        self::assertNull($list->item(2));
+    }
+
+    public function testNonIntArrayAccessOffsetsReturnFalseAndNullAndPublicConstructorHasOneParam(): void
+    {
+        $doc = HTMLDocument::createFromString('<!DOCTYPE html><div id="a">1</div>');
+        $div = $doc->getElementById('a');
+        self::assertNotNull($div);
+        $list = new NodeList([$div]);
+
+        /** @var mixed $strOffset */
+        $strOffset = '0';
+        /** @var mixed $floatOffset */
+        $floatOffset = 0.5;
+        self::assertFalse(isset($list[$strOffset]));
+        self::assertNull($list[$strOffset]);
+        self::assertFalse(isset($list[$floatOffset]));
+        self::assertNull($list[$floatOffset]);
+
+        $ctor = new ReflectionMethod(NodeList::class, '__construct');
+        self::assertSame(1, $ctor->getNumberOfParameters());
     }
 
     public function testOffsetUnsetThrowsBadMethodCallException(): void

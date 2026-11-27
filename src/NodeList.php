@@ -12,6 +12,7 @@ use Dom\Element;
 use Dom\Node;
 use Dom\NodeList as NativeNodeList;
 use IteratorAggregate;
+use ReflectionClass;
 use Traversable;
 
 /**
@@ -31,15 +32,17 @@ final class NodeList implements Countable, IteratorAggregate, ArrayAccess
     /** @var ?NativeNodeList<Element> */
     private ?NativeNodeList $nativeQueryResult;
 
+    /** @var ?ReflectionClass<self> */
+    private static ?ReflectionClass $reflection = null;
+
     /**
      * @param list<Element> $elements
-     * @param ?NativeNodeList<Element> $nativeQueryResult
      */
-    public function __construct(array $elements = [], ?NativeNodeList $nativeQueryResult = null)
+    public function __construct(array $elements = [])
     {
         $this->elements = $elements;
-        $this->nativeQueryResult = $nativeQueryResult;
-        $this->length = $nativeQueryResult !== null ? max(0, $nativeQueryResult->length) : count($elements);
+        $this->nativeQueryResult = null;
+        $this->length = count($elements);
     }
 
     /**
@@ -68,7 +71,14 @@ final class NodeList implements Countable, IteratorAggregate, ArrayAccess
      */
     public static function fromQueryResult(NativeNodeList $list): self
     {
-        return new self([], $list);
+        $reflection = self::$reflection ??= new ReflectionClass(self::class);
+        $instance = $reflection->newInstanceWithoutConstructor();
+        $instance->elements = [];
+        $instance->nativeQueryResult = $list;
+        // @phpstan-ignore property.readOnlyAssignNotInConstructor
+        $instance->length = max(0, $list->length);
+
+        return $instance;
     }
 
     public function item(int $index): ?Element

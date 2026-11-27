@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Jimbo2150\CssIndexedDom\Tests\Integration;
 
 use Dom\HTMLDocument;
+use DOMException;
 use Jimbo2150\CssIndexedDom\IndexedHtmlDocument;
 use Jimbo2150\CssIndexedDom\NodeList;
 use PHPUnit\Framework\TestCase;
@@ -124,5 +125,42 @@ final class IndexedHtmlDocumentTest extends TestCase
 
         $html = $doc->saveHtml();
         self::assertStringContainsString('<div class="a">2</div>', $html);
+    }
+
+    public function testRebuildSaveHtmlNodeCreateFragmentOptionsAndOverrideEncoding(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString(
+            '<!DOCTYPE html><main id="m"><span class="x">hello</span></main>',
+            overrideEncoding: 'UTF-8',
+        );
+        self::assertSame('UTF-8', $doc->document()->characterSet);
+
+        $span = $doc->querySelector('.x');
+        self::assertNotNull($span);
+        self::assertSame('<span class="x">hello</span>', $doc->saveHtml($span));
+
+        $before = $doc->indexStats()->rebuildCount;
+        $doc->rebuild();
+        self::assertSame($before + 1, $doc->indexStats()->rebuildCount);
+
+        $emptyLazy = $doc->createFragment('', lazyIndex: true);
+        self::assertTrue($emptyLazy->isDirty());
+        self::assertSame('', $emptyLazy->saveHtml());
+
+        $rowLazy = $doc->createFragment('<tr class="r"><td>c</td></tr>', 'tbody', lazyIndex: true);
+        self::assertTrue($rowLazy->isDirty());
+        self::assertSame(1, $rowLazy->querySelectorAll('tr.r > td')->length);
+
+        $tmpFile = sys_get_temp_dir() . '/css_indexed_dom_enc_' . bin2hex(random_bytes(6)) . '.html';
+        file_put_contents($tmpFile, '<!DOCTYPE html><p class="p">café</p>');
+        try {
+            $fromFile = IndexedHtmlDocument::createFromFile($tmpFile, overrideEncoding: 'UTF-8');
+            self::assertSame('café', $fromFile->querySelector('.p')?->textContent);
+        } finally {
+            @unlink($tmpFile);
+        }
+
+        $this->expectException(DOMException::class);
+        $doc->createFragment('', '123bad');
     }
 }

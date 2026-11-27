@@ -21,6 +21,8 @@ final class SelectorPlanner
 {
     public const int MAX_CACHE_ENTRIES = 256;
     public const int MAX_CACHED_SELECTOR_BYTES = 2048;
+    public const int MAX_PLANNABLE_SELECTOR_BYTES = 4096;
+    public const int MAX_PLANNABLE_BRANCHES = 64;
 
     private static ?self $shared = null;
 
@@ -42,7 +44,7 @@ final class SelectorPlanner
 
         if (strlen($selectors) <= self::MAX_CACHED_SELECTOR_BYTES) {
             if (count($this->cache) >= self::MAX_CACHE_ENTRIES) {
-                array_shift($this->cache);
+                unset($this->cache[array_key_first($this->cache)]);
             }
             $this->cache[$selectors] = $plan;
         }
@@ -57,6 +59,10 @@ final class SelectorPlanner
 
     private function compilePlan(string $selectors): SelectorPlan
     {
+        if (strlen($selectors) > self::MAX_PLANNABLE_SELECTOR_BYTES) {
+            return SelectorPlan::nativeFallback();
+        }
+
         try {
             $selectorList = CSSSelectorList::parse($selectors);
         } catch (InvalidArgumentException|CSSParserLimitException) {
@@ -68,7 +74,7 @@ final class SelectorPlanner
         }
 
         $rawBranches = $selectorList->getSelectors();
-        if ($rawBranches === []) {
+        if ($rawBranches === [] || count($rawBranches) > self::MAX_PLANNABLE_BRANCHES) {
             return SelectorPlan::nativeFallback();
         }
 
