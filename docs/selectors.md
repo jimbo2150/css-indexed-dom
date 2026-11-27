@@ -12,8 +12,10 @@
 
 ### Special Fast Paths & Thresholds
 
-- **O(1) `#id` bypass (`IndexedHtmlDocument::querySelector('#id')`):** When unscoped and in standards mode, single unique `#id` queries delegate directly to `Dom\HTMLDocument::getElementById()` without even building a lazy index.
-- **Selectivity fallback (`querySelectorAll`):** If a Tier 2 subject matches more than `2%` of indexed elements (and `> 24` candidates), execution switches to a single native `querySelectorAll()` pass to avoid per-candidate PHP-to-C `$el->matches()` overhead.
+- **O(1) `#id` lookup (`getElementById` & `querySelector('#id')`):** Native `Dom\HTMLDocument::getElementById()` is $O(N)$ linear in PHP `ext-dom`. Whenever the index is built, `IndexedHtmlDocument::getElementById()` and unscoped `#id` `querySelector()` serve directly from `$byId` in $O(1)$ (still preserving strict case-sensitivity for `getElementById()` in quirks mode), delegating to native `getElementById()` only when lazy/dirty.
+- **Shared plan cache:** `SelectorPlanner::shared()` caches up to 256 parsed selector plans across document/fragment instances in the same process.
+- **Selectivity fallback (`querySelectorAll`):** If a Tier 2 subject matches more than `max(4, 2% of indexed elements)`, execution switches to a single zero-copy native `querySelectorAll()` pass (`NodeList::fromQueryResult()`) to avoid per-candidate PHP-to-C `$el->matches()` overhead.
+- **Single-bucket `NodeList` cache:** Unscoped Tier 1 single-class, single-tag, and single-ID queries reuse a bounded 128-entry immutable `NodeList` cache (invalidated atomically on mutations).
 - **Empty candidate syntax probe:** Whenever 0 Tier 2 candidates reach `$el->matches()` (e.g., missing class on a pseudo-selector like `.missing:bad-pseudo` or empty `$scope`), the engine evaluates `$syntaxProbeElement->matches($branch)` in O(1) so invalid selectors always throw native `DOMException`.
 - **Single-branch raw selector preservation:** Single-branch Tier 2 queries pass the original raw `$selectors` string to `$el->matches()` to avoid any canonicalization differences between `CSSSelectorList` and Lexbor.
 - **Comma-separated selector lists:** `querySelectorAll()` unions preorder-keyed branch results and sorts via `ksort(..., SORT_NUMERIC)`. `querySelector()` tracks the lowest preorder across all branches, pruning later candidate loops at `$order >= $bestOrder` while still syntax-probing any Tier 2 branch whose `$el->matches()` was skipped.

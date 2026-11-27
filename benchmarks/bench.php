@@ -6,120 +6,194 @@ require __DIR__ . '/../vendor/autoload.php';
 
 use Dom\HTMLDocument;
 use Jimbo2150\CssIndexedDom\IndexedHtmlDocument;
+use Jimbo2150\CssIndexedDom\Internal\SelectorPlanner;
+
+/** @var list<string> */
+const MEDIA_TAGS = [
+    'img',
+    'picture',
+    'source',
+    'figure',
+    'figcaption',
+    'svg',
+    'path',
+    'rect',
+    'lineargradient',
+    'stop',
+    'video',
+    'audio',
+    'iframe',
+];
 
 /**
- * Generates a realistic ~5,000+ element HTML5 document with cards, lists, inputs,
- * Tailwind-escaped classes, attribute flags, and inline case-sensitive SVG.
+ * Generates a realistic modern web page with exact `$targetElements` count and ~30-38% media elements.
  */
-function buildFixtureHtml(int $cards = 800): string
+function buildModernWebsiteHtml(int $targetElements): string
 {
-    $chunks = [
-        '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Bench</title></head><body>',
-        '<main id="app" class="shell container">',
-        '<svg viewBox="0 0 100 100" class="icon"><linearGradient id="grad-1"><stop offset="0%"/></linearGradient><rect class="icon-box" width="10" height="10"/></svg>',
-    ];
+    // Fixed chrome: html(1)+head(1)+meta(1)+title(1)+body(1) = 5
+    // + header(12) + main/hero/feed(13) + aside(6) + footer(3) = 39 elements total
+    $chromeCount = 39;
+    $cardSize = 18;
+    $remaining = max(0, $targetElements - $chromeCount);
+    $cardCount = intdiv($remaining, $cardSize);
+    $fillerCount = $remaining - ($cardCount * $cardSize);
+    $midIdx = intdiv($cardCount, 2);
 
-    for ($i = 0; $i < $cards; $i++) {
-        $featured = ($i % 25 === 0) ? ' featured' : '';
-        $kind = ($i % 10 === 0) ? 'Primary' : 'Secondary';
-        $state = ($i % 8 === 0) ? 'open' : 'closed';
-        $checked = ($i % 20 === 0) ? ' checked disabled' : '';
-        $extraClass = ($i % 30 === 0) ? ' bg-red-500/50' : '';
+    $header = '<header id="site-header" class="site-header">'
+        . '<nav class="main-nav">'
+        . '<a class="brand" href="/">'
+        . '<svg viewBox="0 0 120 32" class="icon brand-logo"><linearGradient id="brand-grad"><stop offset="0%"/></linearGradient><rect class="icon-box" width="10" height="10"/></svg>'
+        . '</a>'
+        . '<a class="nav-link" href="/articles">Articles</a>'
+        . '<a class="nav-link" href="/media">Media</a>'
+        . '<form class="search-form"><input type="search" name="q"><button type="submit">Go</button></form>'
+        . '</nav>'
+        . '</header>';
 
-        $chunks[] = sprintf(
-            '<section id="card-%d" class="card%s%s" data-state="%s">'
-            . '<header class="card-hd"><h2 class="title">Item %d</h2></header>'
-            . '<p class="body" lang="en-US" data-kind="%s">Summary</p>'
-            . '<ul class="list"><li class="item active">A</li><li class="item">B</li></ul>'
+    $hero = '<section id="hero" class="hero featured">'
+        . '<figure class="media"><picture><source type="image/webp" srcset="hero.webp"><img loading="eager" alt="Hero"></picture><figcaption>Featured</figcaption></figure>'
+        . '<video poster="hero.jpg"><source src="hero.mp4" type="video/mp4"></video>'
+        . '<h1>Modern Web Feed</h1>'
+        . '<p class="lead" lang="en-US">Curated articles and rich media.</p>'
+        . '<a class="cta" href="#feed">Explore</a>'
+        . '</section>';
+
+    $cards = [];
+    for ($i = 0; $i < $cardCount; $i++) {
+        $id = match (true) {
+            $i === 0 => 'card-first',
+            $i === $midIdx => 'card-mid',
+            $i === $cardCount - 1 => 'card-last',
+            default => 'card-' . $i,
+        };
+        $featured = ($i % 15 === 0) ? ' featured' : '';
+        $kind = ($i % 8 === 0) ? 'Primary' : 'Secondary';
+        $state = ($i % 6 === 0) ? 'open' : 'closed';
+        $checked = ($i % 12 === 0) ? ' checked disabled' : '';
+        $extraClass = ($i % 20 === 0) ? ' bg-red-500/50' : '';
+
+        $cards[] = sprintf(
+            '<article id="%s" class="card%s%s" data-state="%s">'
+            . '<figure class="media"><picture><source type="image/avif" srcset="img-%d.avif"><img loading="lazy" width="640" height="360" alt="Media %d"></picture><figcaption>Caption %d</figcaption></figure>'
+            . '<header class="card-hd"><h2 class="title">Story %d</h2></header>'
+            . '<p class="body" lang="en-US" data-kind="%s">Article body text %d</p>'
+            . '<ul class="list"><li class="item active">Primary</li><li class="item">Secondary</li></ul>'
             . '<input type="checkbox"%s>'
             . '<span class="badge empty-slot"></span>'
-            . '</section>',
-            $i,
+            . '<footer class="card-ft"><a href="https://example.com/%d">Read</a><svg viewBox="0 0 24 24" class="icon"><path d="M0 0h24v24H0z"/></svg></footer>'
+            . '</article>',
+            $id,
             $featured,
             $extraClass,
             $state,
             $i,
+            $i,
+            $i,
+            $i,
             $kind,
+            $i,
             $checked,
+            $i,
         );
     }
 
-    $chunks[] = '</main></body></html>';
+    $fillers = [];
+    for ($j = 0; $j < $fillerCount; $j++) {
+        $fillers[] = ($j % 3 === 0)
+            ? sprintf('<img loading="lazy" alt="Thumb %d">', $j)
+            : sprintf('<span class="aside-tag">Tag %d</span>', $j);
+    }
 
-    return implode('', $chunks);
+    return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Modern Site Benchmark</title></head><body>'
+        . $header
+        . '<main id="app" class="shell container">'
+        . $hero
+        . '<div id="feed" class="feed">' . implode('', $cards) . '</div>'
+        . '</main>'
+        . '<aside id="sidebar" class="sidebar">'
+        . '<figure class="media"><img loading="lazy" alt="Promo"></figure>'
+        . '<form id="newsletter"><input type="email" name="email"><button type="submit">Subscribe</button></form>'
+        . implode('', $fillers)
+        . '</aside>'
+        . '<footer id="site-footer" class="site-footer"><p class="copyright">2026</p><a class="footer-link" href="/about">About</a></footer>'
+        . '</body></html>';
 }
 
 /**
- * Returns 50 verified Selectors Level 1-4 queries (simple, advanced, and complex).
- * Every prefix of 5, 10, 20, 30, 40, and 50 includes a balanced mix of tiers and L4 features.
+ * Returns 50 verified Selectors Level 1-4 queries (simple, advanced, media-aware, and complex).
  *
  * @return list<array{0: string, 1: bool}> [selector, singleQuerySelector]
  */
 function queryWorkload50(): array
 {
     return [
-        // 1..5: initial 5-query mix (simple, #id, :has, :is, attr L4 i)
+        // 1..5
         ['.featured', false],
-        ['#card-750', true],
-        ['section.card.featured:has(> header.card-hd > h2.title)', false],
-        ['section.card :is(h2.title, span.badge)', false],
+        ['#card-last', true],
+        ['article.card.featured:has(> header.card-hd > h2.title)', false],
+        ['article.card :is(h2.title, span.badge)', false],
         ['p[data-kind="primary" i]', false],
 
-        // 6..10: expands to 10-query mix (:where, :not L4, :nth-child of, SVG, sibling)
-        ['main :where(article, section).card.featured', false],
+        // 6..10
+        ['main :where(section, article).card.featured', false],
         ['li.item:not(.disabled, :last-child)', false],
         ['li:nth-child(1 of .item)', false],
-        ['svg[viewBox] linearGradient', false],
-        ['h2.title + p.body', true],
+        ['figure.media:has(> picture > img[loading="lazy"])', false],
+        ['header.card-hd + p.body', true],
 
-        // 11..20: expands to 20-query mix (Tailwind, [lang|=], :checked:disabled, :nth-last-child of, :root, comma)
+        // 11..20
         ['.bg-red-500\/50', false],
         ['p[lang|="en"]', false],
         ['input:checked:disabled', false],
         ['li:nth-last-child(1 of .item)', false],
         [':root > body > main#app', true],
-        ['section.card.featured', false],
+        ['article.card.featured', false],
         ['span.empty-slot:empty', false],
         ['p[data-kind="Primary" s]', false],
-        ['main:has(> section.featured) li.item.active', false],
-        ['header.card-hd, section.featured > p.body, rect.icon-box', false],
+        ['main:has(> #feed > article.featured) li.item.active', false],
+        ['header.card-hd, article.featured > p.body, rect.icon-box', false],
 
-        // 21..30: expands to 30-query mix
-        ['section.card[data-state="open"]', false],
-        ['#card-200', true],
+        // 21..30
+        ['article.card[data-state="open"]', false],
+        ['#card-mid', true],
         ['ul.list > li.item:first-of-type', false],
-        ['main#app > section.featured ~ section.card', false],
+        ['main#app #feed > article.featured ~ article.card', false],
         ['.card.bg-red-500\/50', false],
-        ['section.card:not(.featured):has(input:disabled)', false],
+        ['article.card:not(.featured):has(input:disabled)', false],
         ['header.card-hd ~ ul.list > li.active', false],
         ['p.body[data-kind="primary" i]', false],
-        ['svg.icon > rect.icon-box', true],
+        ['svg.brand-logo > rect.icon-box', true],
         [':is(.featured, .bg-red-500\/50)', false],
 
-        // 31..40: expands to 40-query mix
+        // 31..40
         ['.badge', false],
-        ['#card-500', true],
-        ['section#card-100.card.featured', true],
-        ['main > section:has(> input:checked)', false],
+        ['#card-first', true],
+        ['article.card.featured > figure.media > picture > source[type^="image/"]', false],
+        ['main img[alt]:not([alt=""])', false],
         ['li.item:not(.active)', false],
-        ['section.card:empty', false],
+        ['article.card:empty', false],
         ['p[data-kind="Secondary" s]', false],
         ['ul.list > li:nth-child(2 of .item)', false],
         ['div.missing div', true],
         ['h2.title, li.active, rect.icon-box', false],
 
-        // 41..50: expands to 50-query mix
+        // 41..50
         ['.card-hd', false],
-        ['#card-0', true],
-        ['main > section.card > p.body[lang|="en"]', false],
-        ['section.featured:has(span.badge:empty)', false],
-        [':where(header.card-hd, p.body).title', false],
+        ['#hero', true],
+        ['main article.card > p.body[lang|="en"]', false],
+        ['article.featured:has(span.badge:empty)', false],
+        [':where(header.card-hd, footer.card-ft) a[href^="https://"]', false],
         ['input[type="checkbox"]:checked:disabled', false],
-        ['svg[viewBox] > linearGradient#grad-1', true],
-        ['section.card.bg-red-500\/50:has(li.active)', false],
+        ['svg[viewBox] > linearGradient#brand-grad', true],
+        ['article.card.bg-red-500\/50:has(li.active)', false],
         ['main#app li.item.active:not(.disabled)', false],
-        ['#card-10, #card-20, section.featured > header.card-hd', false],
+        ['#card-first, #card-mid, section.hero:has(> video)', false],
     ];
+}
+
+function countMediaElements(HTMLDocument $doc): int
+{
+    return count($doc->querySelectorAll(implode(', ', MEDIA_TAGS)));
 }
 
 /**
@@ -171,7 +245,40 @@ function formatPrev(?float $prev, float $curr): string
     return sprintf('%6.3f ms (%5.2fx)', $prev, $ratio);
 }
 
-$record = in_array('--record', $argv ?? [], true);
+$args = $argv ?? [];
+$workload50 = queryWorkload50();
+
+if (in_array('--list-queries', $args, true)) {
+    $planner = SelectorPlanner::shared();
+    foreach ($workload50 as $i => [$selector, $single]) {
+        $plan = $planner->plan($selector);
+        $tier = match (true) {
+            $plan->nativeFallback => 'Tier 3 (Native)',
+            count($plan->branches) === 1 && $plan->branches[0]->isPureSimple => 'Tier 1 (Pure Index)',
+            default => 'Tier 2 (Hybrid)',
+        };
+        echo sprintf(
+            "#%02d | %-16s | %-19s | %s\n",
+            $i + 1,
+            $single ? 'querySelector' : 'querySelectorAll',
+            $tier,
+            $selector,
+        );
+    }
+    exit(0);
+}
+
+$targetSizes = [300, 600, 1200, 2500, 3300, 4700];
+foreach ($args as $arg) {
+    if (str_starts_with($arg, '--sizes=')) {
+        $parsed = array_values(array_filter(array_map('intval', explode(',', substr($arg, 8))), static fn(int $n): bool => $n > 0));
+        if ($parsed !== []) {
+            $targetSizes = $parsed;
+        }
+    }
+}
+
+$record = in_array('--record', $args, true);
 $baselinePath = __DIR__ . '/baseline.json';
 
 /** @var ?array<string, mixed> $previous */
@@ -183,131 +290,158 @@ if (is_file($baselinePath)) {
     }
 }
 
-$html = buildFixtureHtml(800);
-$workload50 = queryWorkload50();
-$nativeDoc = HTMLDocument::createFromString($html);
-$indexedDoc = IndexedHtmlDocument::createFromString($html);
-$stats = $indexedDoc->indexStats();
+$queryCounts = [1, 5, 10, 20, 30, 40, 50];
+$recordedSizes = [];
+$prevSha = is_array($previous) && isset($previous['git_sha']) && is_string($previous['git_sha']) ? $previous['git_sha'] : 'none';
 
-// Parity pre-check across all 50 queries
-foreach ($workload50 as $idx => [$selector, $single]) {
-    if ($single) {
-        $nPath = $nativeDoc->querySelector($selector)?->getNodePath();
-        $iPath = $indexedDoc->querySelector($selector)?->getNodePath();
-        if ($nPath !== $iPath) {
-            fwrite(STDERR, sprintf("Parity mismatch on query #%d (%s): native=%s indexed=%s\n", $idx + 1, $selector, $nPath ?? 'null', $iPath ?? 'null'));
-            exit(1);
-        }
-    } else {
-        $nCount = count($nativeDoc->querySelectorAll($selector));
-        $iCount = $indexedDoc->querySelectorAll($selector)->length;
-        if ($nCount !== $iCount) {
-            fwrite(STDERR, sprintf("Count parity mismatch on query #%d (%s): native=%d indexed=%d\n", $idx + 1, $selector, $nCount, $iCount));
-            exit(1);
+echo sprintf("PHP %s | Prev Baseline: %s | Sizes: %s\n", PHP_VERSION, $prevSha, implode(', ', $targetSizes));
+
+foreach ($targetSizes as $size) {
+    $html = buildModernWebsiteHtml($size);
+    $nativeDoc = HTMLDocument::createFromString($html);
+    $indexedDoc = IndexedHtmlDocument::createFromString($html);
+    $stats = $indexedDoc->indexStats();
+
+    if ($stats->elementCount !== $size) {
+        fwrite(STDERR, sprintf("Fixture size mismatch: expected %d elements, got %d\n", $size, $stats->elementCount));
+        exit(1);
+    }
+
+    $mediaCount = countMediaElements($nativeDoc);
+    $mediaPct = ($mediaCount / $stats->elementCount) * 100.0;
+
+    // Parity pre-check across all 50 queries
+    foreach ($workload50 as $idx => [$selector, $single]) {
+        if ($single) {
+            $nPath = $nativeDoc->querySelector($selector)?->getNodePath();
+            $iPath = $indexedDoc->querySelector($selector)?->getNodePath();
+            if ($nPath !== $iPath) {
+                fwrite(STDERR, sprintf("Size %d parity mismatch on query #%d (%s): native=%s indexed=%s\n", $size, $idx + 1, $selector, $nPath ?? 'null', $iPath ?? 'null'));
+                exit(1);
+            }
+        } else {
+            $nCount = count($nativeDoc->querySelectorAll($selector));
+            $iCount = $indexedDoc->querySelectorAll($selector)->length;
+            if ($nCount !== $iCount) {
+                fwrite(STDERR, sprintf("Size %d count parity mismatch on query #%d (%s): native=%d indexed=%d\n", $size, $idx + 1, $selector, $nCount, $iCount));
+                exit(1);
+            }
         }
     }
+
+    $e2eResults = [];
+    $warmResults = [];
+    $e2eIters = $size <= 1200 ? 25 : 15;
+    $warmIters = $size <= 1200 ? 60 : 40;
+
+    foreach ($queryCounts as $count) {
+        $batch = $count === 1 ? [['.featured', false]] : array_slice($workload50, 0, $count);
+
+        $bareE2e = measureAvgMs(static function () use ($html, $batch): void {
+            $d = HTMLDocument::createFromString($html);
+            runQueriesNative($d, $batch);
+        }, $e2eIters);
+
+        $currE2e = measureAvgMs(static function () use ($html, $batch): void {
+            $d = IndexedHtmlDocument::createFromString($html);
+            runQueriesIndexed($d, $batch);
+        }, $e2eIters);
+
+        $bareWarm = measureAvgMs(static function () use ($nativeDoc, $batch): void {
+            runQueriesNative($nativeDoc, $batch);
+        }, $warmIters);
+
+        $currWarm = measureAvgMs(static function () use ($indexedDoc, $batch): void {
+            runQueriesIndexed($indexedDoc, $batch);
+        }, $warmIters);
+
+        $e2eResults[(string) $count] = ['bare_ms' => $bareE2e, 'curr_ms' => $currE2e];
+        $warmResults[(string) $count] = ['bare_ms' => $bareWarm, 'curr_ms' => $currWarm];
+    }
+
+    echo "\n" . str_repeat('=', 96) . "\n";
+    echo sprintf(
+        "DOM SIZE: %d elements | Media: %d (%.1f%%) | Classes: %d | Tags: %d | IDs: %d\n",
+        $stats->elementCount,
+        $mediaCount,
+        $mediaPct,
+        $stats->classCount,
+        $stats->tagCount,
+        $stats->idCount,
+    );
+    echo str_repeat('-', 96) . "\n";
+    echo "WARM QUERIES (ms / batch run on pre-parsed DOM)\n";
+    echo sprintf("%-8s | %-12s | %-18s | %-12s | %-14s\n", 'Queries', 'Bare DOM', 'Prev Version', 'Current', 'vs Bare DOM');
+
+    $sizeKey = (string) $size;
+    foreach ($queryCounts as $count) {
+        $k = (string) $count;
+        $bare = $warmResults[$k]['bare_ms'];
+        $curr = $warmResults[$k]['curr_ms'];
+        $prevVal = is_array($previous) && isset($previous['sizes'][$sizeKey]['warm'][$k]['curr_ms']) && is_numeric($previous['sizes'][$sizeKey]['warm'][$k]['curr_ms'])
+            ? (float) $previous['sizes'][$sizeKey]['warm'][$k]['curr_ms']
+            : null;
+        $speedup = $curr > 0.0 ? $bare / $curr : 0.0;
+        echo sprintf("%-8s | %9.3f ms | %s | %9.3f ms | %6.2fx\n", $count === 1 ? '1 (.cls)' : (string) $count, $bare, formatPrev($prevVal, $curr), $curr, $speedup);
+    }
+
+    echo "\nEND-TO-END (cold parse + index build + N queries, ms / run)\n";
+    echo sprintf("%-8s | %-12s | %-18s | %-12s | %-14s\n", 'Queries', 'Bare DOM', 'Prev Version', 'Current', 'vs Bare DOM');
+
+    foreach ($queryCounts as $count) {
+        $k = (string) $count;
+        $bare = $e2eResults[$k]['bare_ms'];
+        $curr = $e2eResults[$k]['curr_ms'];
+        $prevVal = is_array($previous) && isset($previous['sizes'][$sizeKey]['e2e'][$k]['curr_ms']) && is_numeric($previous['sizes'][$sizeKey]['e2e'][$k]['curr_ms'])
+            ? (float) $previous['sizes'][$sizeKey]['e2e'][$k]['curr_ms']
+            : null;
+        $speedup = $curr > 0.0 ? $bare / $curr : 0.0;
+        echo sprintf("%-8s | %9.3f ms | %s | %9.3f ms | %6.2fx\n", $count === 1 ? '1 (.cls)' : (string) $count, $bare, formatPrev($prevVal, $curr), $curr, $speedup);
+    }
+
+    $recordedSizes[$sizeKey] = [
+        'elements' => $stats->elementCount,
+        'media_elements' => $mediaCount,
+        'media_pct' => round($mediaPct, 2),
+        'warm' => $warmResults,
+        'e2e' => $e2eResults,
+    ];
 }
 
-$queryCounts = [1, 5, 10, 20, 30, 40, 50];
-$e2eResults = [];
-$warmResults = [];
-
-foreach ($queryCounts as $count) {
-    $batch = $count === 1 ? [['.featured', false]] : array_slice($workload50, 0, $count);
-    $e2eIters = 15;
-    $warmIters = 40;
-
-    $bareE2e = measureAvgMs(static function () use ($html, $batch): void {
-        $d = HTMLDocument::createFromString($html);
-        runQueriesNative($d, $batch);
-    }, $e2eIters);
-
-    $currE2e = measureAvgMs(static function () use ($html, $batch): void {
-        $d = IndexedHtmlDocument::createFromString($html);
-        runQueriesIndexed($d, $batch);
-    }, $e2eIters);
-
-    $bareWarm = measureAvgMs(static function () use ($nativeDoc, $batch): void {
-        runQueriesNative($nativeDoc, $batch);
-    }, $warmIters);
-
-    $currWarm = measureAvgMs(static function () use ($indexedDoc, $batch): void {
-        runQueriesIndexed($indexedDoc, $batch);
-    }, $warmIters);
-
-    $e2eResults[(string) $count] = ['bare_ms' => $bareE2e, 'curr_ms' => $currE2e];
-    $warmResults[(string) $count] = ['bare_ms' => $bareWarm, 'curr_ms' => $currWarm];
-}
-
-// 200x incremental fragment append + .featured query vs rebuild
-$mutIndexed = IndexedHtmlDocument::createFromString($html);
-$main = $mutIndexed->getElementById('app');
-assert($main !== null);
+// 200x incremental fragment append + .featured query on the 4700-node DOM
+$mutHtml = buildModernWebsiteHtml(4700);
+$mutIndexed = IndexedHtmlDocument::createFromString($mutHtml);
+$feed = $mutIndexed->getElementById('feed');
+assert($feed !== null);
 $incStart = hrtime(true);
 for ($i = 0; $i < 200; $i++) {
-    $frag = $mutIndexed->createFragment('<section class="card featured"><span class="badge">new</span></section>');
-    $mutIndexed->append($main, $frag);
+    $frag = $mutIndexed->createFragment('<article class="card featured"><span class="badge">new</span></article>');
+    $mutIndexed->append($feed, $frag);
     $mutIndexed->querySelectorAll('.featured');
 }
 $incMs = (hrtime(true) - $incStart) / 1_000_000.0;
 
-$rebDoc = IndexedHtmlDocument::createFromString($html);
-$rebMain = $rebDoc->getElementById('app');
-assert($rebMain !== null);
+$rebDoc = IndexedHtmlDocument::createFromString($mutHtml);
+$rebFeed = $rebDoc->getElementById('feed');
+assert($rebFeed !== null);
 $rebStart = hrtime(true);
 for ($i = 0; $i < 200; $i++) {
-    $sec = $rebDoc->document()->createElement('section');
-    $sec->className = 'card featured';
-    $rebMain->append($sec);
+    $art = $rebDoc->document()->createElement('article');
+    $art->className = 'card featured';
+    $rebFeed->append($art);
     $rebDoc->invalidate();
     $rebDoc->querySelectorAll('.featured');
 }
 $rebMs = (hrtime(true) - $rebStart) / 1_000_000.0;
 
+echo "\n" . str_repeat('=', 96) . "\n";
 echo sprintf(
-    "PHP %s | Elements: %d | Classes: %d | Tags: %d | IDs: %d | Prev Baseline: %s\n",
-    PHP_VERSION,
-    $stats->elementCount,
-    $stats->classCount,
-    $stats->tagCount,
-    $stats->idCount,
-    is_array($previous) && isset($previous['git_sha']) && is_string($previous['git_sha']) ? $previous['git_sha'] : 'none',
+    "MUTATION + QUERY (4700-node DOM, 200x fragment append + .featured): Rebuild %7.2f ms | O(subtree) Inc %7.2f ms | %6.2fx (rebuilds: %d)\n",
+    $rebMs,
+    $incMs,
+    $incMs > 0.0 ? $rebMs / $incMs : 0.0,
+    $mutIndexed->indexStats()->rebuildCount,
 );
-echo str_repeat('=', 96) . "\n";
-echo "WARM QUERIES (ms / batch run on pre-parsed DOM)\n";
-echo sprintf("%-8s | %-12s | %-18s | %-12s | %-14s\n", 'Queries', 'Bare DOM', 'Prev Version', 'Current', 'vs Bare DOM');
-echo str_repeat('-', 96) . "\n";
-
-foreach ($queryCounts as $count) {
-    $k = (string) $count;
-    $bare = $warmResults[$k]['bare_ms'];
-    $curr = $warmResults[$k]['curr_ms'];
-    /** @var ?float $prevVal */
-    $prevVal = is_array($previous) && isset($previous['warm'][$k]['curr_ms']) && is_numeric($previous['warm'][$k]['curr_ms'])
-        ? (float) $previous['warm'][$k]['curr_ms']
-        : null;
-    $speedup = $curr > 0.0 ? $bare / $curr : 0.0;
-    echo sprintf("%-8s | %9.3f ms | %s | %9.3f ms | %6.2fx\n", $count === 1 ? '1 (.cls)' : (string) $count, $bare, formatPrev($prevVal, $curr), $curr, $speedup);
-}
-
-echo "\nEND-TO-END (cold parse + index build + N queries, ms / run)\n";
-echo sprintf("%-8s | %-12s | %-18s | %-12s | %-14s\n", 'Queries', 'Bare DOM', 'Prev Version', 'Current', 'vs Bare DOM');
-echo str_repeat('-', 96) . "\n";
-
-foreach ($queryCounts as $count) {
-    $k = (string) $count;
-    $bare = $e2eResults[$k]['bare_ms'];
-    $curr = $e2eResults[$k]['curr_ms'];
-    /** @var ?float $prevVal */
-    $prevVal = is_array($previous) && isset($previous['e2e'][$k]['curr_ms']) && is_numeric($previous['e2e'][$k]['curr_ms'])
-        ? (float) $previous['e2e'][$k]['curr_ms']
-        : null;
-    $speedup = $curr > 0.0 ? $bare / $curr : 0.0;
-    echo sprintf("%-8s | %9.3f ms | %s | %9.3f ms | %6.2fx\n", $count === 1 ? '1 (.cls)' : (string) $count, $bare, formatPrev($prevVal, $curr), $curr, $speedup);
-}
-
-echo "\nMUTATION + QUERY (200x fragment append + .featured query)\n";
-echo sprintf("Full rebuild: %7.2f ms | O(subtree) Incremental: %7.2f ms | %6.2fx (rebuilds: %d)\n", $rebMs, $incMs, $incMs > 0.0 ? $rebMs / $incMs : 0.0, $mutIndexed->indexStats()->rebuildCount);
 
 if ($record) {
     $sha = trim((string) @shell_exec('git rev-parse --short HEAD 2>/dev/null'));
@@ -315,10 +449,8 @@ if ($record) {
         'recorded_at' => gmdate('c'),
         'git_sha' => $sha !== '' ? $sha : 'unknown',
         'php_version' => PHP_VERSION,
-        'elements' => $stats->elementCount,
-        'warm' => $warmResults,
-        'e2e' => $e2eResults,
-        'mutation_200x' => [
+        'sizes' => $recordedSizes,
+        'mutation_200x_4700' => [
             'rebuild_ms' => $rebMs,
             'incremental_ms' => $incMs,
             'rebuilds' => $mutIndexed->indexStats()->rebuildCount,

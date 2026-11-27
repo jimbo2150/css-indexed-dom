@@ -85,7 +85,7 @@ final class IndexedHtmlDocument
 
     public function getElementById(string $elementId): ?Element
     {
-        return $this->document->getElementById($elementId);
+        return $this->engine->getElementById($elementId);
     }
 
     public function addClass(Element $element, string ...$tokens): void

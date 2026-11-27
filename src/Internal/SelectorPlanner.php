@@ -22,8 +22,15 @@ final class SelectorPlanner
     public const int MAX_CACHE_ENTRIES = 256;
     public const int MAX_CACHED_SELECTOR_BYTES = 2048;
 
+    private static ?self $shared = null;
+
     /** @var array<string, SelectorPlan> */
     private array $cache = [];
+
+    public static function shared(): self
+    {
+        return self::$shared ??= new self();
+    }
 
     public function plan(string $selectors): SelectorPlan
     {

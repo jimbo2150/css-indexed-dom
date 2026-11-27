@@ -68,10 +68,12 @@ final class IndexedHtmlDocumentTest extends TestCase
         );
         self::assertTrue($doc->isDirty());
 
-        // Single #id querySelector() in standards mode uses getElementById() directly
+        // Single #id querySelector() and getElementById() in standards mode do not trigger lazy rebuild
         $hero = $doc->querySelector('#hero');
         self::assertNotNull($hero);
         self::assertSame('Hi', $hero->textContent);
+        self::assertSame($hero, $doc->getElementById('hero'));
+        self::assertNull($doc->getElementById(''));
         self::assertTrue($doc->isDirty());
         self::assertSame(0, $doc->indexStats()->rebuildCount);
 
@@ -80,6 +82,25 @@ final class IndexedHtmlDocumentTest extends TestCase
         self::assertSame(1, $banner->length);
         self::assertTrue($doc->isDirty());
         self::assertSame(0, $doc->indexStats()->rebuildCount);
+    }
+
+    public function testIndexedGetElementByIdSyncsAcrossIdMutations(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString(
+            '<!DOCTYPE html><html><body><div id="hero" data-role="banner">Hi</div></body></html>',
+        );
+        $hero = $doc->getElementById('hero');
+        self::assertNotNull($hero);
+        self::assertSame(1, $doc->indexStats()->rebuildCount);
+
+        $doc->setAttribute($hero, 'id', 'hero-v2');
+        self::assertNull($doc->getElementById('hero'));
+        self::assertSame($hero, $doc->getElementById('hero-v2'));
+        self::assertSame($hero, $doc->querySelector('#hero-v2'));
+
+        $doc->remove($hero);
+        self::assertNull($doc->getElementById('hero-v2'));
+        self::assertSame(1, $doc->indexStats()->rebuildCount);
     }
 
     public function testInvalidateClearsIndexAndRebuildsOnNextIndexedQuery(): void

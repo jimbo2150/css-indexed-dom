@@ -59,14 +59,15 @@ composer bench        # XDEBUG_MODE=off php -d opcache.enable_cli=1 benchmarks/b
 
 ## Benchmarking & Performance Regression Protocol
 
-Whenever changes are made and benchmarks are run, execute a full comparison against **Bare `Dom\HTMLDocument` (without indexing)**, the **Previous Version** (`benchmarks/baseline.json`), and the **Current Version** across:
+Whenever changes are made and benchmarks are run, execute a full comparison against **Bare `Dom\HTMLDocument` (without indexing)**, the **Previous Version** (`benchmarks/baseline.json`), and the **Current Version** across **6 modern-website DOM sizes (`300`, `600`, `1200`, `2500`, `3300`, and `4700` elements with ~37–39% media elements)** for:
 
 - **1 query** (simple `.class` lookup)
-- **5, 10, 20, 30, 40, and 50 queries** using a balanced mix of simple, advanced, and complex CSS selectors including Selectors Level 4 features (`:has()`, `:is()`, `:where()`, multi-argument `:not()`, `:nth-child(... of ...)`, `:nth-last-child(... of ...)`, `[attr="val" i]` / `[attr="val" s]`, `[lang|="en"]`, `:checked:disabled`, `:empty`, `:root`, Tailwind CSS escapes, case-sensitive SVG selectors, and comma-separated selector lists).
+- **5, 10, 20, 30, 40, and 50 queries** using a balanced mix of simple, advanced, media-aware, and complex CSS selectors including Selectors Level 4 features (`:has()`, `:is()`, `:where()`, multi-argument `:not()`, `:nth-child(... of ...)`, `:nth-last-child(... of ...)`, `[attr="val" i]` / `[attr="val" s]`, `[lang|="en"]`, `:checked:disabled`, `:empty`, `:root`, Tailwind CSS escapes, case-sensitive SVG selectors, and comma-separated selector lists).
 
 Requirements:
 1. Run `composer bench` (with OPcache enabled and Xdebug disabled) after changes that affect parsing, indexing, querying, or mutations.
-2. Verify 100% match-count parity between Bare DOM and Current Version before timing.
+2. Verify 100% match-count/element-path parity between Bare DOM and Current Version across all 50 queries and all 6 DOM sizes before timing.
 3. Compare and record both **End-to-End (cold parse + index build + N queries)** and **Warm (N queries on pre-parsed DOM)** timings in `docs/benchmarks.md` (and update the summary in `README.md`).
 4. When establishing a new release or milestone baseline, persist updated numbers via `XDEBUG_MODE=off php -d opcache.enable_cli=1 benchmarks/bench.php --record`.
+5. Note on `Dom\HTMLDocument::getElementById()` & planner caching: `Dom\HTMLDocument::getElementById()` is $O(N)$ linear in PHP `ext-dom`, so `IndexedTreeEngine::getElementById()` and unscoped `#id` `querySelector()` serve from `$byId` in $O(1)$ whenever the index is built (preserving case-sensitivity in quirks mode), delegating to native `getElementById()` only when lazy/dirty. `SelectorPlanner::shared()` caches selector plans across instances.
 

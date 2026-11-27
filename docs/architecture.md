@@ -41,7 +41,7 @@ All manipulation helpers execute the native DOM operation first (guaranteeing at
   1. Snapshot moved connected elements, replaced children, emptied `IndexedDocumentFragment` arguments, and stable `$anchorBefore`/`$anchorAfter` siblings.
   2. Execute native DOM mutation.
   3. Unlink moved/removed subtrees and invalidate emptied `IndexedDocumentFragment` wrappers.
-  4. Walk ONLY the newly spliced top-level elements between `$anchorBefore` and `$anchorAfter` (`K` elements total), bisecting the gap `($lo, $hi)` with `$step = intdiv($hi - $lo, 2 * $K + 1)` — or extending `$rootEnd` forward by `$stride` on right-edge `DocumentFragment` appends. Out-of-order bucket insertions set a lazy `$unsorted*Buckets[$key] = true` flag sorted on demand via `ksort(..., SORT_NUMERIC)`.
+  4. Walk ONLY the newly spliced top-level elements between `$anchorBefore` and `$anchorAfter` (`K` elements total), using a conservative `65_537` step cap on right-edge `append()` / left-edge `prepend()` inside elements (sustaining ~2,500 consecutive appends/prepends with 0 rebuilds), bisecting middle gaps via `$step = intdiv($hi - $lo, 2 * $K + 1)`, or extending `$rootEnd` forward by `$stride` on right-edge `DocumentFragment` appends. Out-of-order bucket insertions set a lazy `$unsorted*Buckets[$key] = true` flag sorted on demand via `ksort(..., SORT_NUMERIC)`.
   5. Only if a local gap is exhausted (`$hi - $lo <= 2 * $K`) or mutating the `HTMLDocument` root directly does the engine fall back to an amortized O(1) `rebuild()`.
 
 ## Eager vs Lazy Construction & External Mutations

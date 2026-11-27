@@ -27,9 +27,16 @@ final class EdgeCasesTest extends TestCase
         self::assertSame(2, $ids->length);
         self::assertSame('1', $doc->querySelector('#MYID')?->textContent);
 
+        // getElementById() remains strictly case-sensitive even in quirks mode
+        self::assertSame('1', $doc->getElementById('MyId')?->textContent);
+        self::assertSame('2', $doc->getElementById('myid')?->textContent);
+        self::assertNull($doc->getElementById('MYID'));
+
         // Native DOM parity
         self::assertSame(count($doc->document()->querySelectorAll('.foo')), $foo->length);
         self::assertSame(count($doc->document()->querySelectorAll('#MYID')), $ids->length);
+        self::assertSame($doc->document()->getElementById('myid'), $doc->getElementById('myid'));
+        self::assertSame($doc->document()->getElementById('MYID'), $doc->getElementById('MYID'));
     }
 
     public function testCommaListQuerySelectorReturnsLowestPreorderAcrossBranches(): void

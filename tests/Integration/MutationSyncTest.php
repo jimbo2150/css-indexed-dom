@@ -190,4 +190,65 @@ final class MutationSyncTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $doc1->addClass($b, 'x');
     }
+
+    public function testConsecutiveAppendsAndPrependsDoNotExhaustGapOrTriggerRebuilds(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString('<!DOCTYPE html><main id="list"></main>');
+        $list = $doc->getElementById('list');
+        self::assertNotNull($list);
+
+        for ($i = 0; $i < 200; $i++) {
+            $frag = $doc->createFragment('<div class="row"><span class="a">a' . $i . '</span></div>');
+            $doc->append($list, $frag);
+        }
+        self::assertSame(1, $doc->indexStats()->rebuildCount);
+        self::assertSame(200, $doc->querySelectorAll('.row')->length);
+
+        for ($i = 0; $i < 200; $i++) {
+            $frag = $doc->createFragment('<div class="row"><span class="p">p' . $i . '</span></div>');
+            $doc->prepend($list, $frag);
+        }
+        self::assertSame(1, $doc->indexStats()->rebuildCount);
+        self::assertSame(400, $doc->querySelectorAll('.row')->length);
+        self::assertSame('p199', $doc->querySelector('main#list > .row:first-child span')?->textContent);
+        self::assertSame('a199', $doc->querySelector('main#list > .row:last-child span')?->textContent);
+    }
+
+    public function testSingleBucketNodeListCacheInvalidatesOnAllMutationPaths(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString('<!DOCTYPE html><div id="x" class="tag">1</div>');
+        $x = $doc->getElementById('x');
+        self::assertNotNull($x);
+
+        $beforeClass = $doc->querySelectorAll('.tag');
+        $beforeTag = $doc->querySelectorAll('div');
+        $beforeId = $doc->querySelectorAll('#x');
+        self::assertSame(1, $beforeClass->length);
+        self::assertSame(1, $beforeTag->length);
+        self::assertSame(1, $beforeId->length);
+
+        // Class mutation invalidates .tag cache while leaving prior snapshot immutable
+        $doc->removeClass($x, 'tag');
+        self::assertSame(0, $doc->querySelectorAll('.tag')->length);
+        self::assertSame(1, $beforeClass->length);
+
+        $doc->addClass($x, 'tag');
+        self::assertSame(1, $doc->querySelectorAll('.tag')->length);
+
+        // ID mutation invalidates #x and #y caches
+        $doc->setAttribute($x, 'id', 'y');
+        self::assertSame(0, $doc->querySelectorAll('#x')->length);
+        self::assertSame(1, $doc->querySelectorAll('#y')->length);
+
+        // Append & remove invalidate tag/class/id caches
+        $newDiv = $doc->document()->createElement('div');
+        $newDiv->className = 'tag';
+        $doc->append($x, $newDiv);
+        self::assertSame(2, $doc->querySelectorAll('div')->length);
+        self::assertSame(2, $doc->querySelectorAll('.tag')->length);
+
+        $doc->remove($newDiv);
+        self::assertSame(1, $doc->querySelectorAll('div')->length);
+        self::assertSame(1, $doc->querySelectorAll('.tag')->length);
+    }
 }

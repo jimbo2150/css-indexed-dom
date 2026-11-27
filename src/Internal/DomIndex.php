@@ -7,6 +7,7 @@ namespace Jimbo2150\CssIndexedDom\Internal;
 use Dom\DocumentFragment;
 use Dom\Element;
 use Dom\HTMLDocument;
+use Jimbo2150\CssIndexedDom\NodeList;
 
 /**
  * Gap-spaced Euler-tour index over a Dom\HTMLDocument or Dom\DocumentFragment.
@@ -19,6 +20,10 @@ use Dom\HTMLDocument;
 final class DomIndex
 {
     private const string HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
+    private const string OTHER_ASCII_WHITESPACE = "\t\n\f\r";
+    private const string ALL_ASCII_WHITESPACE = " \t\n\f\r";
+    private const int APPEND_STEP_CAP = 65_537;
+    private const int MAX_LIST_CACHE_ENTRIES = 128;
 
     private readonly int $stride;
     private int $rootStart = 0;
@@ -55,6 +60,12 @@ final class DomIndex
     /** @var array<string, true> */
     private array $unsortedIdBuckets = [];
 
+    /** @var array<string, NodeList> */
+    private array $singleBucketListCache = [];
+
+    /** @var array<string, array<int, Element>> */
+    private array $mergedTagCache = [];
+
     public function __construct(
         public readonly bool $quirksMode,
         ?int $stride = null,
@@ -75,18 +86,54 @@ final class DomIndex
         $this->unsortedForeignTagBuckets = [];
         $this->byId = [];
         $this->unsortedIdBuckets = [];
+        $this->singleBucketListCache = [];
+        $this->mergedTagCache = [];
         $this->elementCount = 0;
 
         $step = 0;
         $this->rootStart = 0;
+        $stride = $this->stride;
+        $quirks = $this->quirksMode;
         $current = $root->firstElementChild;
 
         while ($current !== null) {
-            $enter = ++$step * $this->stride;
+            $enter = ++$step * $stride;
             $oid = spl_object_id($current);
             $this->preorder[$oid] = $enter;
-            $this->indexElementMonotonic($current, $enter);
             $this->elementCount++;
+
+            $localName = $current->localName;
+            if ($current->namespaceURI === self::HTML_NAMESPACE) {
+                $this->htmlByTag[strtolower($localName)][$enter] = $current;
+            } else {
+                $this->foreignByTag[$localName][$enter] = $current;
+            }
+
+            if ($current->hasAttributes()) {
+                $id = $current->id;
+                if ($id !== '') {
+                    $idKey = $quirks ? strtolower($id) : $id;
+                    $this->byId[$idKey][$enter] = $current;
+                }
+
+                $className = $current->className;
+                if ($className !== '') {
+                    if (strpbrk($className, self::ALL_ASCII_WHITESPACE) === false) {
+                        $classKey = $quirks ? strtolower($className) : $className;
+                        $this->byClass[$classKey][$enter] = $current;
+                    } else {
+                        if (strpbrk($className, self::OTHER_ASCII_WHITESPACE) !== false) {
+                            $className = strtr($className, self::OTHER_ASCII_WHITESPACE, '    ');
+                        }
+                        foreach (explode(' ', $className) as $token) {
+                            if ($token !== '') {
+                                $classKey = $quirks ? strtolower($token) : $token;
+                                $this->byClass[$classKey][$enter] = $current;
+                            }
+                        }
+                    }
+                }
+            }
 
             $child = $current->firstElementChild;
             if ($child !== null) {
@@ -94,7 +141,7 @@ final class DomIndex
                 continue;
             }
 
-            $this->subtreeEnd[$oid] = ++$step * $this->stride;
+            $this->subtreeEnd[$oid] = ++$step * $stride;
 
             while (true) {
                 $next = $current->nextElementSibling;
@@ -109,12 +156,12 @@ final class DomIndex
                     break;
                 }
 
-                $this->subtreeEnd[spl_object_id($parent)] = ++$step * $this->stride;
+                $this->subtreeEnd[spl_object_id($parent)] = ++$step * $stride;
                 $current = $parent;
             }
         }
 
-        $this->rootEnd = ++$step * $this->stride;
+        $this->rootEnd = ++$step * $stride;
     }
 
     public function elementCount(): int
@@ -229,10 +276,50 @@ final class DomIndex
             return $this->foreignByTag[$tag];
         }
 
+        if (isset($this->mergedTagCache[$tag])) {
+            return $this->mergedTagCache[$tag];
+        }
+
         $merged = $this->htmlByTag[$lower] + $this->foreignByTag[$tag];
         ksort($merged, SORT_NUMERIC);
 
-        return $merged;
+        return $this->mergedTagCache[$tag] = $merged;
+    }
+
+    public function getClassNodeList(string $class): NodeList
+    {
+        $key = 'c:' . ($this->quirksMode ? strtolower($class) : $class);
+        if (isset($this->singleBucketListCache[$key])) {
+            return $this->singleBucketListCache[$key];
+        }
+
+        $bucket = $this->getClassBucket($class);
+
+        return $this->cacheSingleBucketList($key, $bucket === [] ? new NodeList() : new NodeList(array_values($bucket)));
+    }
+
+    public function getTagNodeList(string $tag): NodeList
+    {
+        $key = 't:' . $tag;
+        if (isset($this->singleBucketListCache[$key])) {
+            return $this->singleBucketListCache[$key];
+        }
+
+        $bucket = $this->getTagBucket($tag);
+
+        return $this->cacheSingleBucketList($key, $bucket === [] ? new NodeList() : new NodeList(array_values($bucket)));
+    }
+
+    public function getIdNodeList(string $id): NodeList
+    {
+        $key = 'i:' . ($this->quirksMode ? strtolower($id) : $id);
+        if (isset($this->singleBucketListCache[$key])) {
+            return $this->singleBucketListCache[$key];
+        }
+
+        $bucket = $this->getIdBucket($id);
+
+        return $this->cacheSingleBucketList($key, $bucket === [] ? new NodeList() : new NodeList(array_values($bucket)));
     }
 
     /**
@@ -303,13 +390,14 @@ final class DomIndex
         }
 
         foreach (array_diff_key($oldKeys, $newKeys) as $removedKey => $_) {
-            unset($this->byClass[$removedKey][$order]);
+            unset($this->byClass[$removedKey][$order], $this->singleBucketListCache['c:' . $removedKey]);
             if (($this->byClass[$removedKey] ?? []) === []) {
                 unset($this->byClass[$removedKey], $this->unsortedClassBuckets[$removedKey]);
             }
         }
 
         foreach (array_diff_key($newKeys, $oldKeys) as $addedKey => $_) {
+            unset($this->singleBucketListCache['c:' . $addedKey]);
             $this->insertIntoBucket($this->byClass, $this->unsortedClassBuckets, $addedKey, $order, $element);
         }
     }
@@ -329,13 +417,14 @@ final class DomIndex
         }
 
         if ($oldKey !== '') {
-            unset($this->byId[$oldKey][$order]);
+            unset($this->byId[$oldKey][$order], $this->singleBucketListCache['i:' . $oldKey]);
             if (($this->byId[$oldKey] ?? []) === []) {
                 unset($this->byId[$oldKey], $this->unsortedIdBuckets[$oldKey]);
             }
         }
 
         if ($newKey !== '') {
+            unset($this->singleBucketListCache['i:' . $newKey]);
             $this->insertIntoBucket($this->byId, $this->unsortedIdBuckets, $newKey, $order, $element);
         }
     }
@@ -345,6 +434,9 @@ final class DomIndex
         if (!isset($this->preorder[spl_object_id($root)])) {
             return;
         }
+
+        $this->singleBucketListCache = [];
+        $this->mergedTagCache = [];
 
         $current = $root;
         while ($current !== null) {
@@ -416,6 +508,7 @@ final class DomIndex
                 return false;
             }
             $step = $this->stride;
+            $baseLo = $lo;
         } else {
             if ($anchorAfter !== null) {
                 $hi = $this->preorder[spl_object_id($anchorAfter)] ?? null;
@@ -434,11 +527,29 @@ final class DomIndex
                 return false;
             }
 
-            $step = intdiv($gap, 2 * $insertedCount + 1);
-            if ($step > 1 && ($step & 1) === 0) {
+            $needed = 2 * $insertedCount + 1;
+            $step = intdiv($gap, $needed);
+            $baseLo = $lo;
+
+            if ($this->stride >= self::APPEND_STEP_CAP && $step >= self::APPEND_STEP_CAP) {
+                if ($anchorBefore === null && $anchorAfter === null) {
+                    $step = self::APPEND_STEP_CAP;
+                    $baseLo = $lo + intdiv($gap - ($needed * $step), 2);
+                } elseif ($anchorAfter === null) {
+                    $step = self::APPEND_STEP_CAP;
+                } elseif ($anchorBefore === null) {
+                    $step = self::APPEND_STEP_CAP;
+                    $baseLo = $hi - ($needed * $step);
+                } elseif (($step & 1) === 0) {
+                    $step--;
+                }
+            } elseif ($step > 1 && ($step & 1) === 0) {
                 $step--;
             }
         }
+
+        $this->singleBucketListCache = [];
+        $this->mergedTagCache = [];
 
         $tick = 0;
         $top = $firstInserted;
@@ -448,7 +559,7 @@ final class DomIndex
             $current = $top;
 
             while ($current !== null) {
-                $enter = $lo + (++$tick) * $step;
+                $enter = $baseLo + (++$tick) * $step;
                 $oid = spl_object_id($current);
                 $this->preorder[$oid] = $enter;
                 $this->indexElement($current, $enter);
@@ -460,7 +571,7 @@ final class DomIndex
                     continue;
                 }
 
-                $this->subtreeEnd[$oid] = $lo + (++$tick) * $step;
+                $this->subtreeEnd[$oid] = $baseLo + (++$tick) * $step;
 
                 while (true) {
                     if ($current === $top) {
@@ -480,7 +591,7 @@ final class DomIndex
                         break;
                     }
 
-                    $this->subtreeEnd[spl_object_id($parentEl)] = $lo + (++$tick) * $step;
+                    $this->subtreeEnd[spl_object_id($parentEl)] = $baseLo + (++$tick) * $step;
                     if ($parentEl === $top) {
                         $current = null;
                         break;
@@ -493,7 +604,7 @@ final class DomIndex
         }
 
         if ($extendFragmentRoot) {
-            $this->rootEnd = $lo + ($tick + 1) * $this->stride;
+            $this->rootEnd = $baseLo + ($tick + 1) * $this->stride;
         }
 
         return true;
@@ -544,30 +655,6 @@ final class DomIndex
         return $count;
     }
 
-    private function indexElementMonotonic(Element $element, int $order): void
-    {
-        $localName = $element->localName;
-        if ($element->namespaceURI === self::HTML_NAMESPACE) {
-            $this->htmlByTag[strtolower($localName)][$order] = $element;
-        } else {
-            $this->foreignByTag[$localName][$order] = $element;
-        }
-
-        $id = $element->id;
-        if ($id !== '') {
-            $idKey = $this->quirksMode ? strtolower($id) : $id;
-            $this->byId[$idKey][$order] = $element;
-        }
-
-        $className = $element->className;
-        if ($className !== '') {
-            foreach (ClassTokenParser::parse($className) as $token) {
-                $classKey = $this->quirksMode ? strtolower($token) : $token;
-                $this->byClass[$classKey][$order] = $element;
-            }
-        }
-    }
-
     private function indexElement(Element $element, int $order): void
     {
         $localName = $element->localName;
@@ -589,6 +676,10 @@ final class DomIndex
             );
         }
 
+        if (!$element->hasAttributes()) {
+            return;
+        }
+
         $id = $element->id;
         if ($id !== '') {
             $idKey = $this->quirksMode ? strtolower($id) : $id;
@@ -597,11 +688,25 @@ final class DomIndex
 
         $className = $element->className;
         if ($className !== '') {
-            foreach (ClassTokenParser::parse($className) as $token) {
-                $classKey = $this->quirksMode ? strtolower($token) : $token;
+            if (strpbrk($className, self::ALL_ASCII_WHITESPACE) === false) {
+                $classKey = $this->quirksMode ? strtolower($className) : $className;
                 $this->insertIntoBucket($this->byClass, $this->unsortedClassBuckets, $classKey, $order, $element);
+            } else {
+                foreach (ClassTokenParser::parse($className) as $token) {
+                    $classKey = $this->quirksMode ? strtolower($token) : $token;
+                    $this->insertIntoBucket($this->byClass, $this->unsortedClassBuckets, $classKey, $order, $element);
+                }
             }
         }
+    }
+
+    private function cacheSingleBucketList(string $key, NodeList $list): NodeList
+    {
+        if (count($this->singleBucketListCache) >= self::MAX_LIST_CACHE_ENTRIES) {
+            array_shift($this->singleBucketListCache);
+        }
+
+        return $this->singleBucketListCache[$key] = $list;
     }
 
     private function deindexElement(Element $element, int $order, int $oid): void

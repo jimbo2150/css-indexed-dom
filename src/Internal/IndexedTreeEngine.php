@@ -22,7 +22,7 @@ use Jimbo2150\CssIndexedDom\NodeList;
 final class IndexedTreeEngine
 {
     private const float TIER2_FALLBACK_RATIO = 0.02;
-    private const int TIER2_FALLBACK_MIN_CANDIDATES = 24;
+    private const int TIER2_FALLBACK_MAX_FLOOR = 4;
     private const int TIER2_QUERY_SELECTOR_MATCH_BUDGET = 32;
 
     private ?DomIndex $index = null;
@@ -43,7 +43,7 @@ final class IndexedTreeEngine
         $this->quirksMode = $probe->matches('.a');
         $probe->className = '';
         $this->syntaxProbeElement = $probe;
-        $this->planner = $planner ?? new SelectorPlanner();
+        $this->planner = $planner ?? SelectorPlanner::shared();
 
         if (!$lazyIndex) {
             $this->rebuild();
@@ -125,9 +125,24 @@ final class IndexedTreeEngine
 
         $isMultiBranch = count($plan->branches) > 1;
         $merged = [];
-        $fallbackLimit = (int) ($index->elementCount() * self::TIER2_FALLBACK_RATIO);
+        $fallbackLimit = max(
+            self::TIER2_FALLBACK_MAX_FLOOR,
+            (int) ($index->elementCount() * self::TIER2_FALLBACK_RATIO),
+        );
 
         foreach ($plan->branches as $branch) {
+            if ($scope === null && !$isMultiBranch && $branch->isPureSimple) {
+                if ($branch->tag === null && count($branch->classes) === 1 && $branch->ids === []) {
+                    return $index->getClassNodeList($branch->classes[0]);
+                }
+                if ($branch->tag !== null && $branch->classes === [] && $branch->ids === []) {
+                    return $index->getTagNodeList($branch->tag);
+                }
+                if ($branch->tag === null && $branch->classes === [] && count($branch->ids) === 1) {
+                    return $index->getIdNodeList($branch->ids[0]);
+                }
+            }
+
             $candidates = $this->resolveSubjectCandidates($index, $branch, $bounds);
 
             if ($branch->isPureSimple) {
@@ -139,7 +154,7 @@ final class IndexedTreeEngine
             }
 
             $candidateCount = count($candidates);
-            if ($candidateCount > $fallbackLimit && $candidateCount > self::TIER2_FALLBACK_MIN_CANDIDATES) {
+            if ($candidateCount > $fallbackLimit) {
                 return NodeList::fromQueryResult(($scope ?? $this->root)->querySelectorAll($selectors));
             }
 
@@ -170,6 +185,34 @@ final class IndexedTreeEngine
         return new NodeList(array_values($merged));
     }
 
+    public function getElementById(string $elementId): ?Element
+    {
+        if ($elementId === '') {
+            return null;
+        }
+
+        if ($this->index === null) {
+            return $this->document->getElementById($elementId);
+        }
+
+        $bucket = $this->index->getIdBucket($elementId);
+        if ($bucket === []) {
+            return null;
+        }
+
+        if (!$this->quirksMode) {
+            return $bucket[array_key_first($bucket)];
+        }
+
+        foreach ($bucket as $element) {
+            if ($element->id === $elementId) {
+                return $element;
+            }
+        }
+
+        return null;
+    }
+
     public function querySelector(string $selectors, ?Element $scope = null): ?Element
     {
         if ($scope !== null) {
@@ -190,6 +233,12 @@ final class IndexedTreeEngine
         ) {
             $only = $plan->branches[0];
             if ($only->isPureSimple && $only->tag === null && $only->classes === [] && count($only->ids) === 1) {
+                if ($this->index !== null) {
+                    $bucket = $this->index->getIdBucket($only->ids[0]);
+
+                    return $bucket === [] ? null : $bucket[array_key_first($bucket)];
+                }
+
                 return $this->document->getElementById($only->ids[0]);
             }
         }
