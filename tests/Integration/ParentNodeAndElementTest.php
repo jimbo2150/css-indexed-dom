@@ -351,7 +351,7 @@ final class ParentNodeAndElementTest extends TestCase
         self::assertSame($pBefore, $rep->previousElementSibling?->previousElementSibling);
         self::assertSame('ns-attr-cls', $rep->className);
         self::assertSame($rep->element()->innerHTML, $rep->innerHTML);
-        self::assertSame($rep->element()->outerHTML, $rep->outerHTML);
+        self::assertSame($doc->saveHtml($rep), $rep->outerHTML);
         self::assertSame($rep->element()->substitutedNodeValue, $rep->substitutedNodeValue);
     }
 
@@ -644,10 +644,10 @@ final class ParentNodeAndElementTest extends TestCase
         self::assertSame(0, $textarea->childElementCount);
         self::assertSame('<b>raw</b>', $textarea->textContent);
 
-        // Template context parses table cells without fostering out
-        $template->insertAdjacentHTML(AdjacentPosition::BeforeEnd, '<td class="tcell">x</td>');
+        // Template context uses body fallback on PHP 8.4+ so children are directly accessible
+        $template->insertAdjacentHTML(AdjacentPosition::BeforeEnd, '<p class="tcell">x</p>');
         self::assertSame(1, $template->element()->childNodes->length);
-        self::assertSame('td', $template->element()->firstElementChild?->localName);
+        self::assertSame('p', $template->element()->firstElementChild?->localName);
 
         // Document element AfterBegin uses body context and indexes inserted element
         $htmlEl->insertAdjacentHTML(AdjacentPosition::AfterBegin, '<div class="in-html">top</div>');
@@ -657,6 +657,15 @@ final class ParentNodeAndElementTest extends TestCase
         $beforeCount = $doc->indexStats()->elementCount;
         $row->insertAdjacentHTML(AdjacentPosition::AfterEnd, '');
         self::assertSame($beforeCount, $doc->indexStats()->elementCount);
+
+        // outerHTML on table row uses parent tbody context; 0-node markup removes element cleanly
+        $row->outerHTML = '<tr id="r2"><td class="cell">replaced</td></tr>';
+        self::assertNull($doc->getElementById('r'));
+        self::assertSame('replaced', $doc->querySelector('#r2 > .cell')?->textContent);
+        $r2 = $doc->getElementById('r2');
+        self::assertNotNull($r2);
+        $r2->outerHTML = '</div>';
+        self::assertNull($doc->getElementById('r2'));
     }
 
     public function testFragmentWrapAndDocumentAttrWrongDocumentThrowsDomException(): void

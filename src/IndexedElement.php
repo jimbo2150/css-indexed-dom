@@ -71,7 +71,7 @@ final class IndexedElement implements ParentNode
      * Parses and replaces outer HTML markup verbatim (no sanitization is applied).
      */
     public string $outerHTML {
-        get => $this->element->outerHTML;
+        get => $this->activeEngine()->getOuterHtml($this->element);
         set {
             $this->activeEngine()->setOuterHtml($this->element, $value);
         }

@@ -19,6 +19,7 @@ use Jimbo2150\CssIndexedDom\NodeList;
 use WeakMap;
 use WeakReference;
 
+use const Dom\INVALID_MODIFICATION_ERR;
 use const Dom\NO_MODIFICATION_ALLOWED_ERR;
 
 /**
@@ -1112,7 +1113,10 @@ final class IndexedTreeEngine
             AdjacentPosition::BeforeEnd => [$this->lastElementOutside($element, []), null],
         };
 
-        $fragment = $this->parseAdjacentHtmlFragment($contextNode, $html);
+        $fragment = $this->parseHtmlFragment($contextNode, $html);
+        if ($fragment->firstChild === null) {
+            return;
+        }
 
         match ($where) {
             AdjacentPosition::BeforeBegin => $parentNode->insertBefore($fragment, $element),
@@ -1148,21 +1152,37 @@ final class IndexedTreeEngine
         }
     }
 
+    public function getOuterHtml(Element $element): string
+    {
+        $this->assertOwnedNode($element, 'Target element');
+
+        return $this->document->saveHtml($element);
+    }
+
     public function setOuterHtml(Element $element, string $html): void
     {
         $this->assertOwnedNode($element, 'Target element');
         $rawParent = $element->parentNode;
-        if (!$rawParent instanceof HTMLDocument && !$rawParent instanceof DocumentFragment && !$rawParent instanceof Element) {
-            $element->outerHTML = $html;
-
+        if ($rawParent === null) {
             return;
+        }
+        if ($rawParent instanceof HTMLDocument) {
+            throw new DOMException('Invalid Modification Error', INVALID_MODIFICATION_ERR);
+        }
+        if (!$rawParent instanceof DocumentFragment && !$rawParent instanceof Element) {
+            throw new DOMException('No Modification Allowed Error', NO_MODIFICATION_ALLOWED_ERR);
         }
 
         $excluded = [spl_object_id($element) => true];
         $anchorBefore = $this->previousElementOutside($element, $excluded);
         $anchorAfter = $this->nextElementOutside($element, $excluded);
 
-        $element->outerHTML = $html;
+        $fragment = $html !== '' ? $this->parseHtmlFragment($rawParent, $html) : null;
+        if ($fragment !== null && $fragment->firstChild !== null) {
+            $rawParent->replaceChild($fragment, $element);
+        } else {
+            $rawParent->removeChild($element);
+        }
 
         $this->finalizeStructuralMutation($rawParent, $anchorBefore, $anchorAfter, [$element], [], []);
     }
@@ -1519,11 +1539,12 @@ final class IndexedTreeEngine
     /**
      * Parses an HTML fragment in `$contextNode`'s element/namespace context via Lexbor on PHP 8.4+.
      */
-    private function parseAdjacentHtmlFragment(Element|DocumentFragment $contextNode, string $html): DocumentFragment
+    private function parseHtmlFragment(Element|DocumentFragment $contextNode, string $html): DocumentFragment
     {
         if (
             $contextNode instanceof Element
-            && !($contextNode->namespaceURI === DomIndex::HTML_NAMESPACE && $contextNode->localName === 'html')
+            && !($contextNode->namespaceURI === DomIndex::HTML_NAMESPACE
+                && ($contextNode->localName === 'html' || $contextNode->localName === 'template'))
         ) {
             $cloned = $contextNode->cloneNode(false);
             $parseContext = $cloned instanceof Element ? $cloned : $this->document->createElement('body');
@@ -1531,9 +1552,7 @@ final class IndexedTreeEngine
             $parseContext = $this->document->createElement('body');
         }
 
-        $placeholder = $this->document->createElement('div');
-        $parseContext->appendChild($placeholder);
-        $placeholder->outerHTML = $html;
+        $parseContext->innerHTML = $html;
 
         $fragment = $this->document->createDocumentFragment();
         while ($parseContext->firstChild !== null) {

@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.0.1] - 2026-11-28
 
 ### Fixed
-- Replaced the PHP 8.5-only `Dom\Element::insertAdjacentHTML()` call in `IndexedTreeEngine::insertAdjacentHTML()` with a PHP 8.4+ compatible fragment-parsing implementation preserving WHATWG/Lexbor context parsing (`<table>`, `<svg>`, `<textarea>`, `<template>`, `<html>`) and `DOMException(NO_MODIFICATION_ALLOWED_ERR)` parity.
+- Replaced PHP 8.5-only `Dom\Element::insertAdjacentHTML()` and `Dom\Element::$outerHTML` usages in `IndexedElement` and `IndexedTreeEngine` with PHP 8.4+ compatible implementations using `saveHtml()`, `innerHTML` context parsing (`<table>`, `<svg>`, `<textarea>`, `<html>`, `<template>` fallback), and `DOMException` parity (`NO_MODIFICATION_ALLOWED_ERR` / `INVALID_MODIFICATION_ERR`).
 - Pinned `phpVersion: 80400` in `phpstan.neon.dist` so static analysis enforces PHP 8.4 compatibility even when run on PHP 8.5.
 
 ## [1.0.0] - 2026-11-27
