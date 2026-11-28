@@ -10,6 +10,7 @@ use Dom\DocumentFragment;
 use Dom\Element;
 use Dom\HTMLDocument;
 use Dom\Node;
+use DOMException;
 use InvalidArgumentException;
 use Jimbo2150\CssIndexedDom\IndexedDocumentFragment;
 use Jimbo2150\CssIndexedDom\IndexedElement;
@@ -17,6 +18,8 @@ use Jimbo2150\CssIndexedDom\IndexStats;
 use Jimbo2150\CssIndexedDom\NodeList;
 use WeakMap;
 use WeakReference;
+
+use const Dom\NO_MODIFICATION_ALLOWED_ERR;
 
 /**
  * Shared query, wrapper identity, planning, and O(subtree) incremental mutation engine
@@ -1089,14 +1092,17 @@ final class IndexedTreeEngine
         if ($isSiblingPosition) {
             $rawParent = $element->parentNode;
             if (!$rawParent instanceof Element && !$rawParent instanceof DocumentFragment) {
-                // Delegate directly so native ext-dom throws DOMException(NO_MODIFICATION_ALLOWED_ERR).
-                $element->insertAdjacentHTML($where, $html);
-
-                return;
+                throw new DOMException('No Modification Allowed Error', NO_MODIFICATION_ALLOWED_ERR);
             }
             $parentNode = $rawParent;
+            $contextNode = $rawParent;
         } else {
             $parentNode = $element;
+            $contextNode = $element;
+        }
+
+        if ($html === '') {
+            return;
         }
 
         [$anchorBefore, $anchorAfter] = match ($where) {
@@ -1106,7 +1112,14 @@ final class IndexedTreeEngine
             AdjacentPosition::BeforeEnd => [$this->lastElementOutside($element, []), null],
         };
 
-        $element->insertAdjacentHTML($where, $html);
+        $fragment = $this->parseAdjacentHtmlFragment($contextNode, $html);
+
+        match ($where) {
+            AdjacentPosition::BeforeBegin => $parentNode->insertBefore($fragment, $element),
+            AdjacentPosition::AfterBegin => $element->insertBefore($fragment, $element->firstChild),
+            AdjacentPosition::BeforeEnd => $element->appendChild($fragment),
+            AdjacentPosition::AfterEnd => $parentNode->insertBefore($fragment, $element->nextSibling),
+        };
 
         $this->finalizeStructuralMutation($parentNode, $anchorBefore, $anchorAfter, [], [], []);
     }
@@ -1501,6 +1514,33 @@ final class IndexedTreeEngine
         }
 
         return $excluded;
+    }
+
+    /**
+     * Parses an HTML fragment in `$contextNode`'s element/namespace context via Lexbor on PHP 8.4+.
+     */
+    private function parseAdjacentHtmlFragment(Element|DocumentFragment $contextNode, string $html): DocumentFragment
+    {
+        if (
+            $contextNode instanceof Element
+            && !($contextNode->namespaceURI === DomIndex::HTML_NAMESPACE && $contextNode->localName === 'html')
+        ) {
+            $cloned = $contextNode->cloneNode(false);
+            $parseContext = $cloned instanceof Element ? $cloned : $this->document->createElement('body');
+        } else {
+            $parseContext = $this->document->createElement('body');
+        }
+
+        $placeholder = $this->document->createElement('div');
+        $parseContext->appendChild($placeholder);
+        $placeholder->outerHTML = $html;
+
+        $fragment = $this->document->createDocumentFragment();
+        while ($parseContext->firstChild !== null) {
+            $fragment->appendChild($parseContext->firstChild);
+        }
+
+        return $fragment;
     }
 
     /**

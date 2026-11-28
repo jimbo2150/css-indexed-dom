@@ -17,6 +17,8 @@ use Jimbo2150\CssIndexedDom\ParentNode;
 use PHPUnit\Framework\TestCase;
 use WeakReference;
 
+use const Dom\NO_MODIFICATION_ALLOWED_ERR;
+
 final class ParentNodeAndElementTest extends TestCase
 {
     public function testParentNodePolymorphismWorksAcrossDocumentFragmentAndElement(): void
@@ -577,19 +579,84 @@ final class ParentNodeAndElementTest extends TestCase
         self::assertNull($detached->insertAdjacentElement(AdjacentPosition::BeforeBegin, $child));
         self::assertNull($detached->insertAdjacentElement(AdjacentPosition::AfterEnd, $child));
 
-        // insertAdjacentHTML(BeforeBegin|AfterEnd) on detached or document-parent throws DOMException
-        $threwDetached = false;
-        try {
-            $detached->insertAdjacentHTML(AdjacentPosition::BeforeBegin, '<p>x</p>');
-        } catch (DOMException) {
-            $threwDetached = true;
+        // insertAdjacentHTML(BeforeBegin|AfterEnd) on detached (even with empty string) throws NO_MODIFICATION_ALLOWED_ERR
+        foreach (['<p>x</p>', ''] as $html) {
+            $threwDetached = false;
+            try {
+                $detached->insertAdjacentHTML(AdjacentPosition::BeforeBegin, $html);
+            } catch (DOMException $e) {
+                $threwDetached = true;
+                self::assertSame(NO_MODIFICATION_ALLOWED_ERR, $e->getCode());
+            }
+            self::assertTrue($threwDetached);
         }
-        self::assertTrue($threwDetached);
+
+        // Detached AfterBegin succeeds
+        $detached->insertAdjacentHTML(AdjacentPosition::AfterBegin, '<p class="det-child">ok</p>');
+        self::assertSame('ok', $detached->querySelector('.det-child')?->textContent);
 
         $htmlEl = $doc->documentElement;
         self::assertNotNull($htmlEl);
-        $this->expectException(DOMException::class);
-        $htmlEl->insertAdjacentHTML(AdjacentPosition::AfterEnd, '<p>x</p>');
+        $threwHtml = false;
+        try {
+            $htmlEl->insertAdjacentHTML(AdjacentPosition::AfterEnd, '<p>x</p>');
+        } catch (DOMException $e) {
+            $threwHtml = true;
+            self::assertSame(NO_MODIFICATION_ALLOWED_ERR, $e->getCode());
+        }
+        self::assertTrue($threwHtml);
+    }
+
+    public function testInsertAdjacentHtmlContextParsingAndEmptyNoOp(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString(
+            '<!DOCTYPE html><table id="tb"><tbody><tr id="r"><td>1</td></tr></tbody></table>'
+            . '<svg id="s"></svg><textarea id="ta"></textarea><template id="tpl"></template>',
+        );
+
+        $row = $doc->getElementById('r');
+        $svg = $doc->getElementById('s');
+        $textarea = $doc->getElementById('ta');
+        $template = $doc->getElementById('tpl');
+        $htmlEl = $doc->documentElement;
+        self::assertNotNull($row);
+        self::assertNotNull($svg);
+        self::assertNotNull($textarea);
+        self::assertNotNull($template);
+        self::assertNotNull($htmlEl);
+
+        // Table row sibling and child insertion preserve table structure and index
+        $row->insertAdjacentHTML(AdjacentPosition::BeforeBegin, '<tr><td class="cell">0</td></tr>');
+        $row->insertAdjacentHTML(AdjacentPosition::BeforeEnd, '<td class="cell">2</td>');
+        self::assertSame(2, $doc->querySelectorAll('#tb .cell')->length);
+        self::assertSame('0', $doc->querySelector('#tb tr:first-child > .cell')?->textContent);
+        self::assertSame('2', $row->querySelector('.cell')?->textContent);
+
+        // SVG context preserves SVG namespace and indexes foreign tag
+        $svg->insertAdjacentHTML(AdjacentPosition::AfterBegin, '<rect class="shape" width="10"/>');
+        $rect = $doc->querySelector('rect.shape');
+        self::assertNotNull($rect);
+        self::assertSame('http://www.w3.org/2000/svg', $rect->element()->namespaceURI);
+
+        // Textarea parses markup as text rather than elements
+        $textarea->insertAdjacentHTML(AdjacentPosition::BeforeEnd, '<b>raw</b>');
+        self::assertNull($textarea->querySelector('b'));
+        self::assertSame(0, $textarea->childElementCount);
+        self::assertSame('<b>raw</b>', $textarea->textContent);
+
+        // Template context parses table cells without fostering out
+        $template->insertAdjacentHTML(AdjacentPosition::BeforeEnd, '<td class="tcell">x</td>');
+        self::assertSame(1, $template->element()->childNodes->length);
+        self::assertSame('td', $template->element()->firstElementChild?->localName);
+
+        // Document element AfterBegin uses body context and indexes inserted element
+        $htmlEl->insertAdjacentHTML(AdjacentPosition::AfterBegin, '<div class="in-html">top</div>');
+        self::assertSame('top', $doc->querySelector('html > .in-html')?->textContent);
+
+        // Empty string is a no-op preserving index counts
+        $beforeCount = $doc->indexStats()->elementCount;
+        $row->insertAdjacentHTML(AdjacentPosition::AfterEnd, '');
+        self::assertSame($beforeCount, $doc->indexStats()->elementCount);
     }
 
     public function testFragmentWrapAndDocumentAttrWrongDocumentThrowsDomException(): void

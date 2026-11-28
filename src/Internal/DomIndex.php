@@ -18,7 +18,7 @@ use Dom\HTMLDocument;
  */
 final class DomIndex
 {
-    private const string HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
+    public const string HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
     private const string ALL_ASCII_WHITESPACE = " \t\n\f\r";
     private const int APPEND_STEP_CAP = 65_537;
     private const int MAX_LIST_CACHE_ENTRIES = 128;
