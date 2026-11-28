@@ -8,90 +8,171 @@ use ArrayAccess;
 use ArrayIterator;
 use BadMethodCallException;
 use Countable;
+use Dom\DocumentFragment;
 use Dom\Element;
+use Dom\HTMLDocument;
 use Dom\Node;
 use Dom\NodeList as NativeNodeList;
+use InvalidArgumentException;
 use IteratorAggregate;
+use Jimbo2150\CssIndexedDom\Internal\IndexedTreeEngine;
 use ReflectionClass;
 use Traversable;
 
 /**
- * Static, read-only snapshot collection matching the WHATWG DOM / PHP Dom\NodeList contract.
+ * Static, read-only snapshot collection matching the WHATWG DOM / PHP `Dom\NodeList` contract,
+ * lazily wrapping `Dom\Element` instances into `IndexedElement` objects on access.
  *
- * @implements IteratorAggregate<int, Element>
- * @implements ArrayAccess<int, Element|null>
+ * @implements IteratorAggregate<int, IndexedElement>
+ * @implements ArrayAccess<int, IndexedElement|null>
  */
 final class NodeList implements Countable, IteratorAggregate, ArrayAccess
 {
     /** @var int<0, max> */
     public readonly int $length;
 
-    /** @var list<Element> */
+    /** @var list<IndexedElement> */
     private array $elements;
+
+    /** @var ?list<Element> */
+    private ?array $rawElements;
 
     /** @var ?NativeNodeList<Element> */
     private ?NativeNodeList $nativeQueryResult;
+
+    private ?IndexedTreeEngine $engine;
 
     /** @var ?ReflectionClass<self> */
     private static ?ReflectionClass $reflection = null;
 
     /**
-     * @param list<Element> $elements
+     * @param list<IndexedElement> $elements
      */
     public function __construct(array $elements = [])
     {
         $this->elements = $elements;
+        $this->rawElements = null;
         $this->nativeQueryResult = null;
+        $this->engine = null;
         $this->length = count($elements);
     }
 
     /**
-     * Captures a native Dom\NodeList into an immutable Element snapshot.
+     * Captures a native `Dom\NodeList` into an immutable `IndexedElement` snapshot.
      *
      * @template TNode of Node
      * @param NativeNodeList<TNode> $list
      */
-    public static function fromNative(NativeNodeList $list): self
-    {
-        $elements = [];
+    public static function fromNative(
+        NativeNodeList $list,
+        IndexedHtmlDocument|IndexedDocumentFragment|null $owner = null,
+    ): self {
+        $rawElements = [];
         foreach ($list as $node) {
             if ($node instanceof Element) {
-                $elements[] = $node;
+                $rawElements[] = $node;
             }
         }
 
-        return new self($elements);
+        if ($rawElements === []) {
+            return new self([]);
+        }
+
+        if ($owner !== null) {
+            $expectedDoc = $owner->document();
+            foreach ($rawElements as $element) {
+                if ($element->ownerDocument !== $expectedDoc) {
+                    throw new InvalidArgumentException('All elements in NodeList must belong to the provided owner document.');
+                }
+            }
+
+            return self::fromIndexedElements($rawElements, $owner->engine());
+        }
+
+        $ownerDoc = $rawElements[0]->ownerDocument;
+        if (!$ownerDoc instanceof HTMLDocument) {
+            throw new InvalidArgumentException('NodeList::fromNative() requires elements owned by a Dom\\HTMLDocument.');
+        }
+
+        foreach ($rawElements as $element) {
+            if ($element->ownerDocument !== $ownerDoc) {
+                throw new InvalidArgumentException('All elements in NodeList must share the same owner Dom\\HTMLDocument.');
+            }
+        }
+
+        $root = $rawElements[0]->getRootNode();
+        $engine = (($root instanceof HTMLDocument || $root instanceof DocumentFragment)
+            ? IndexedTreeEngine::forRoot($root)
+            : null)
+            ?? IndexedTreeEngine::forRoot($ownerDoc)
+            ?? new IndexedTreeEngine($ownerDoc, $ownerDoc, lazyIndex: true, registerRoot: false);
+
+        return self::fromIndexedElements($rawElements, $engine);
     }
 
     /**
-     * Zero-copy wrapper around a static `querySelectorAll()` `Dom\NodeList<Element>`.
+     * Zero-eager-wrapper snapshot over a packed list of `Dom\Element` instances.
      *
      * @internal
-     * @param NativeNodeList<Element> $list
+     * @param list<Element> $rawElements
      */
-    public static function fromQueryResult(NativeNodeList $list): self
+    public static function fromIndexedElements(array $rawElements, IndexedTreeEngine $engine): self
     {
         $reflection = self::$reflection ??= new ReflectionClass(self::class);
         $instance = $reflection->newInstanceWithoutConstructor();
         $instance->elements = [];
+        $instance->rawElements = $rawElements;
+        $instance->nativeQueryResult = null;
+        $instance->engine = $engine;
+        // @phpstan-ignore property.readOnlyAssignNotInConstructor
+        $instance->length = count($rawElements);
+
+        return $instance;
+    }
+
+    /**
+     * Zero-copy, zero-eager-wrapper view over a static `querySelectorAll()` `Dom\NodeList<Element>`.
+     *
+     * @internal
+     * @param NativeNodeList<Element> $list
+     */
+    public static function fromQueryResult(NativeNodeList $list, IndexedTreeEngine $engine): self
+    {
+        $reflection = self::$reflection ??= new ReflectionClass(self::class);
+        $instance = $reflection->newInstanceWithoutConstructor();
+        $instance->elements = [];
+        $instance->rawElements = null;
         $instance->nativeQueryResult = $list;
+        $instance->engine = $engine;
         // @phpstan-ignore property.readOnlyAssignNotInConstructor
         $instance->length = max(0, $list->length);
 
         return $instance;
     }
 
-    public function item(int $index): ?Element
+    public function item(int $index): ?IndexedElement
     {
         if ($index < 0 || $index >= $this->length) {
             return null;
         }
 
-        if ($this->nativeQueryResult !== null) {
-            return $this->nativeQueryResult->item($index);
+        if ($this->elements !== []) {
+            return $this->elements[$index] ?? null;
         }
 
-        return $this->elements[$index] ?? null;
+        if ($this->rawElements !== null) {
+            $raw = $this->rawElements[$index] ?? null;
+
+            return ($raw !== null && $this->engine !== null) ? $this->engine->wrapElement($raw) : null;
+        }
+
+        if ($this->nativeQueryResult !== null) {
+            $raw = $this->nativeQueryResult->item($index);
+
+            return ($raw !== null && $this->engine !== null) ? $this->engine->wrapElement($raw) : null;
+        }
+
+        return null;
     }
 
     public function count(): int
@@ -100,15 +181,29 @@ final class NodeList implements Countable, IteratorAggregate, ArrayAccess
     }
 
     /**
-     * @return Traversable<int, Element>
+     * @return Traversable<int, IndexedElement>
      */
     public function getIterator(): Traversable
     {
-        if ($this->nativeQueryResult !== null) {
-            return $this->nativeQueryResult->getIterator();
+        if ($this->rawElements !== null && $this->engine !== null) {
+            $engine = $this->engine;
+            foreach ($this->rawElements as $raw) {
+                yield $engine->wrapElement($raw);
+            }
+
+            return;
         }
 
-        return new ArrayIterator($this->elements);
+        if ($this->nativeQueryResult !== null && $this->engine !== null) {
+            $engine = $this->engine;
+            foreach ($this->nativeQueryResult as $raw) {
+                yield $engine->wrapElement($raw);
+            }
+
+            return;
+        }
+
+        yield from new ArrayIterator($this->elements);
     }
 
     public function offsetExists(mixed $offset): bool
@@ -117,7 +212,7 @@ final class NodeList implements Countable, IteratorAggregate, ArrayAccess
         return is_int($offset) && $offset >= 0 && $offset < $this->length;
     }
 
-    public function offsetGet(mixed $offset): ?Element
+    public function offsetGet(mixed $offset): ?IndexedElement
     {
         /** @phpstan-ignore function.alreadyNarrowedType */
         if (!is_int($offset)) {
@@ -138,13 +233,26 @@ final class NodeList implements Countable, IteratorAggregate, ArrayAccess
     }
 
     /**
-     * @return list<Element>
+     * @return list<IndexedElement>
      */
     public function toArray(): array
     {
-        if ($this->nativeQueryResult !== null) {
-            $this->elements = iterator_to_array($this->nativeQueryResult, false);
+        if ($this->rawElements !== null && $this->engine !== null) {
+            $wrapped = [];
+            foreach ($this->rawElements as $raw) {
+                $wrapped[] = $this->engine->wrapElement($raw);
+            }
+            $this->elements = $wrapped;
+            $this->rawElements = null;
+            $this->engine = null;
+        } elseif ($this->nativeQueryResult !== null && $this->engine !== null) {
+            $wrapped = [];
+            foreach ($this->nativeQueryResult as $raw) {
+                $wrapped[] = $this->engine->wrapElement($raw);
+            }
+            $this->elements = $wrapped;
             $this->nativeQueryResult = null;
+            $this->engine = null;
         }
 
         return $this->elements;

@@ -7,7 +7,6 @@ namespace Jimbo2150\CssIndexedDom\Internal;
 use Dom\DocumentFragment;
 use Dom\Element;
 use Dom\HTMLDocument;
-use Jimbo2150\CssIndexedDom\NodeList;
 
 /**
  * Gap-spaced Euler-tour index over a Dom\HTMLDocument or Dom\DocumentFragment.
@@ -60,8 +59,8 @@ final class DomIndex
     /** @var array<string, true> */
     private array $unsortedIdBuckets = [];
 
-    /** @var array<string, NodeList> */
-    private array $singleBucketListCache = [];
+    /** @var array<string, list<Element>> */
+    private array $singleBucketValuesCache = [];
 
     /** @var array<string, array<int, Element>> */
     private array $mergedTagCache = [];
@@ -86,7 +85,7 @@ final class DomIndex
         $this->unsortedForeignTagBuckets = [];
         $this->byId = [];
         $this->unsortedIdBuckets = [];
-        $this->singleBucketListCache = [];
+        $this->singleBucketValuesCache = [];
         $this->mergedTagCache = [];
         $this->elementCount = 0;
 
@@ -286,41 +285,50 @@ final class DomIndex
         return $this->mergedTagCache[$tag] = $merged;
     }
 
-    public function getClassNodeList(string $class): NodeList
+    /**
+     * @return list<Element>
+     */
+    public function getClassValues(string $class): array
     {
         $key = 'c:' . ($this->quirksMode ? strtolower($class) : $class);
-        if (isset($this->singleBucketListCache[$key])) {
-            return $this->singleBucketListCache[$key];
+        if (isset($this->singleBucketValuesCache[$key])) {
+            return $this->singleBucketValuesCache[$key];
         }
 
         $bucket = $this->getClassBucket($class);
 
-        return $this->cacheSingleBucketList($key, $bucket === [] ? new NodeList() : new NodeList(array_values($bucket)));
+        return $this->cacheSingleBucketValues($key, $bucket === [] ? [] : array_values($bucket));
     }
 
-    public function getTagNodeList(string $tag): NodeList
+    /**
+     * @return list<Element>
+     */
+    public function getTagValues(string $tag): array
     {
         $lower = strtolower($tag);
         $key = isset($this->foreignByTag[$tag]) ? 'tf:' . $tag : 'th:' . $lower;
-        if (isset($this->singleBucketListCache[$key])) {
-            return $this->singleBucketListCache[$key];
+        if (isset($this->singleBucketValuesCache[$key])) {
+            return $this->singleBucketValuesCache[$key];
         }
 
         $bucket = $this->getTagBucket($tag);
 
-        return $this->cacheSingleBucketList($key, $bucket === [] ? new NodeList() : new NodeList(array_values($bucket)));
+        return $this->cacheSingleBucketValues($key, $bucket === [] ? [] : array_values($bucket));
     }
 
-    public function getIdNodeList(string $id): NodeList
+    /**
+     * @return list<Element>
+     */
+    public function getIdValues(string $id): array
     {
         $key = 'i:' . ($this->quirksMode ? strtolower($id) : $id);
-        if (isset($this->singleBucketListCache[$key])) {
-            return $this->singleBucketListCache[$key];
+        if (isset($this->singleBucketValuesCache[$key])) {
+            return $this->singleBucketValuesCache[$key];
         }
 
         $bucket = $this->getIdBucket($id);
 
-        return $this->cacheSingleBucketList($key, $bucket === [] ? new NodeList() : new NodeList(array_values($bucket)));
+        return $this->cacheSingleBucketValues($key, $bucket === [] ? [] : array_values($bucket));
     }
 
     /**
@@ -393,14 +401,14 @@ final class DomIndex
         }
 
         foreach (array_diff_key($oldKeys, $newKeys) as $removedKey) {
-            unset($this->byClass[$removedKey][$order], $this->singleBucketListCache['c:' . $removedKey]);
+            unset($this->byClass[$removedKey][$order], $this->singleBucketValuesCache['c:' . $removedKey]);
             if (($this->byClass[$removedKey] ?? []) === []) {
                 unset($this->byClass[$removedKey], $this->unsortedClassBuckets[$removedKey]);
             }
         }
 
         foreach (array_diff_key($newKeys, $oldKeys) as $addedKey) {
-            unset($this->singleBucketListCache['c:' . $addedKey]);
+            unset($this->singleBucketValuesCache['c:' . $addedKey]);
             $this->insertIntoBucket($this->byClass, $this->unsortedClassBuckets, $addedKey, $order, $element);
         }
     }
@@ -420,14 +428,14 @@ final class DomIndex
         }
 
         if ($oldKey !== '') {
-            unset($this->byId[$oldKey][$order], $this->singleBucketListCache['i:' . $oldKey]);
+            unset($this->byId[$oldKey][$order], $this->singleBucketValuesCache['i:' . $oldKey]);
             if (($this->byId[$oldKey] ?? []) === []) {
                 unset($this->byId[$oldKey], $this->unsortedIdBuckets[$oldKey]);
             }
         }
 
         if ($newKey !== '') {
-            unset($this->singleBucketListCache['i:' . $newKey]);
+            unset($this->singleBucketValuesCache['i:' . $newKey]);
             $this->insertIntoBucket($this->byId, $this->unsortedIdBuckets, $newKey, $order, $element);
         }
     }
@@ -438,7 +446,7 @@ final class DomIndex
             return;
         }
 
-        $this->singleBucketListCache = [];
+        $this->singleBucketValuesCache = [];
         $this->mergedTagCache = [];
 
         $current = $root;
@@ -554,7 +562,7 @@ final class DomIndex
             }
         }
 
-        $this->singleBucketListCache = [];
+        $this->singleBucketValuesCache = [];
         $this->mergedTagCache = [];
 
         $tick = 0;
@@ -706,13 +714,17 @@ final class DomIndex
         }
     }
 
-    private function cacheSingleBucketList(string $key, NodeList $list): NodeList
+    /**
+     * @param list<Element> $values
+     * @return list<Element>
+     */
+    private function cacheSingleBucketValues(string $key, array $values): array
     {
-        if (count($this->singleBucketListCache) >= self::MAX_LIST_CACHE_ENTRIES) {
-            unset($this->singleBucketListCache[array_key_first($this->singleBucketListCache)]);
+        if (count($this->singleBucketValuesCache) >= self::MAX_LIST_CACHE_ENTRIES) {
+            unset($this->singleBucketValuesCache[array_key_first($this->singleBucketValuesCache)]);
         }
 
-        return $this->singleBucketListCache[$key] = $list;
+        return $this->singleBucketValuesCache[$key] = $values;
     }
 
     private function deindexElement(Element $element, int $order, int $oid): void

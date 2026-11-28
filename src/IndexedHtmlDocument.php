@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Jimbo2150\CssIndexedDom;
 
-use Dom\DocumentFragment;
 use Dom\Element;
 use Dom\HTMLDocument;
 use Dom\Node;
@@ -14,7 +13,7 @@ use Jimbo2150\CssIndexedDom\Internal\IndexedTreeEngine;
  * Facade over PHP's native `Dom\HTMLDocument` providing indexed CSS selector queries,
  * O(subtree) incremental mutation sync, and strict Selectors Level 4 parity.
  */
-final class IndexedHtmlDocument
+final class IndexedHtmlDocument implements ParentNode
 {
     private readonly IndexedTreeEngine $engine;
 
@@ -23,6 +22,57 @@ final class IndexedHtmlDocument
         bool $lazyIndex = false,
     ) {
         $this->engine = new IndexedTreeEngine($this->document, $this->document, $lazyIndex);
+    }
+
+    public ?IndexedElement $documentElement {
+        get {
+            $el = $this->document->documentElement;
+
+            return $el !== null ? $this->engine->wrapElement($el) : null;
+        }
+    }
+
+    /**
+     * Read-only property hook returning the `<body>` element (use `$doc->body?->replaceWith(...)` to replace).
+     */
+    public ?IndexedElement $body {
+        get {
+            $el = $this->document->body;
+
+            return $el !== null ? $this->engine->wrapElement($el) : null;
+        }
+    }
+
+    public ?IndexedElement $head {
+        get {
+            $el = $this->document->head;
+
+            return $el !== null ? $this->engine->wrapElement($el) : null;
+        }
+    }
+
+    public ?IndexedElement $firstElementChild {
+        get {
+            $el = $this->document->firstElementChild;
+
+            return $el !== null ? $this->engine->wrapElement($el) : null;
+        }
+    }
+
+    public ?IndexedElement $lastElementChild {
+        get {
+            $el = $this->document->lastElementChild;
+
+            return $el !== null ? $this->engine->wrapElement($el) : null;
+        }
+    }
+
+    public int $childElementCount {
+        get => $this->document->childElementCount;
+    }
+
+    public NodeList $children {
+        get => $this->engine->directElementChildren($this->document);
     }
 
     /**
@@ -70,6 +120,21 @@ final class IndexedHtmlDocument
         return new self($document, $lazyIndex);
     }
 
+    public function createElement(string $localName): IndexedElement
+    {
+        return $this->engine->wrapElement($this->document->createElement($localName));
+    }
+
+    public function createElementNS(?string $namespace, string $qualifiedName): IndexedElement
+    {
+        return $this->engine->wrapElement($this->document->createElementNS($namespace, $qualifiedName));
+    }
+
+    public function wrap(Element $element): IndexedElement
+    {
+        return $this->engine->assertOwnedAndWrap($element, 'Element');
+    }
+
     public function createFragment(
         ?string $html = null,
         string $contextTag = 'div',
@@ -82,114 +147,58 @@ final class IndexedHtmlDocument
         return IndexedDocumentFragment::createFromString($html ?? '', $this->document, $contextTag, $lazyIndex);
     }
 
-    public function querySelectorAll(string $selectors, ?Element $scope = null): NodeList
+    public function querySelectorAll(string $selectors, Element|IndexedElement|null $scope = null): NodeList
     {
         return $this->engine->querySelectorAll($selectors, $scope);
     }
 
-    public function querySelector(string $selectors, ?Element $scope = null): ?Element
+    public function querySelector(string $selectors, Element|IndexedElement|null $scope = null): ?IndexedElement
     {
         return $this->engine->querySelector($selectors, $scope);
     }
 
-    public function getElementById(string $elementId): ?Element
+    public function getElementById(string $elementId): ?IndexedElement
     {
         return $this->engine->getElementById($elementId);
     }
 
-    public function addClass(Element $element, string ...$tokens): void
+    public function append(Node|IndexedElement|IndexedDocumentFragment|string ...$nodes): void
     {
-        $this->engine->addClass($element, ...$tokens);
+        $this->engine->append($this->document, ...$nodes);
     }
 
-    public function removeClass(Element $element, string ...$tokens): void
+    public function prepend(Node|IndexedElement|IndexedDocumentFragment|string ...$nodes): void
     {
-        $this->engine->removeClass($element, ...$tokens);
+        $this->engine->prepend($this->document, ...$nodes);
     }
 
-    public function toggleClass(Element $element, string $token, ?bool $force = null): bool
+    public function replaceChildren(Node|IndexedElement|IndexedDocumentFragment|string ...$nodes): void
     {
-        return $this->engine->toggleClass($element, $token, $force);
+        $this->engine->replaceChildren($this->document, ...$nodes);
     }
 
-    public function setAttribute(Element $element, string $qualifiedName, string $value): void
+    public function appendChild(Node|IndexedElement|IndexedDocumentFragment $node): Node|IndexedElement
     {
-        $this->engine->setAttribute($element, $qualifiedName, $value);
-    }
-
-    public function removeAttribute(Element $element, string $qualifiedName): void
-    {
-        $this->engine->removeAttribute($element, $qualifiedName);
-    }
-
-    public function toggleAttribute(Element $element, string $qualifiedName, ?bool $force = null): bool
-    {
-        return $this->engine->toggleAttribute($element, $qualifiedName, $force);
-    }
-
-    public function remove(Element $element): void
-    {
-        $this->engine->remove($element);
-    }
-
-    public function append(
-        HTMLDocument|DocumentFragment|Element|IndexedDocumentFragment $parent,
-        Node|IndexedDocumentFragment|string ...$nodes,
-    ): void {
-        $this->engine->append($parent, ...$nodes);
-    }
-
-    public function prepend(
-        HTMLDocument|DocumentFragment|Element|IndexedDocumentFragment $parent,
-        Node|IndexedDocumentFragment|string ...$nodes,
-    ): void {
-        $this->engine->prepend($parent, ...$nodes);
-    }
-
-    public function replaceChildren(
-        HTMLDocument|DocumentFragment|Element|IndexedDocumentFragment $parent,
-        Node|IndexedDocumentFragment|string ...$nodes,
-    ): void {
-        $this->engine->replaceChildren($parent, ...$nodes);
+        return $this->engine->appendChild($this->document, $node);
     }
 
     public function insertBefore(
-        HTMLDocument|DocumentFragment|Element|IndexedDocumentFragment $parent,
-        Node|IndexedDocumentFragment $node,
-        ?Node $child = null,
-    ): Node {
-        return $this->engine->insertBefore($parent, $node, $child);
+        Node|IndexedElement|IndexedDocumentFragment $node,
+        Node|IndexedElement|null $child = null,
+    ): Node|IndexedElement {
+        return $this->engine->insertBefore($this->document, $node, $child);
     }
 
     public function replaceChild(
-        HTMLDocument|DocumentFragment|Element|IndexedDocumentFragment $parent,
-        Node|IndexedDocumentFragment $node,
-        Node $child,
-    ): Node {
-        return $this->engine->replaceChild($parent, $node, $child);
+        Node|IndexedElement|IndexedDocumentFragment $node,
+        Node|IndexedElement $child,
+    ): Node|IndexedElement {
+        return $this->engine->replaceChild($this->document, $node, $child);
     }
 
-    public function before(Element $element, Node|IndexedDocumentFragment|string ...$nodes): void
+    public function removeChild(Node|IndexedElement $child): Node|IndexedElement
     {
-        $this->engine->before($element, ...$nodes);
-    }
-
-    public function after(Element $element, Node|IndexedDocumentFragment|string ...$nodes): void
-    {
-        $this->engine->after($element, ...$nodes);
-    }
-
-    public function replaceWith(Element $element, Node|IndexedDocumentFragment|string ...$nodes): void
-    {
-        $this->engine->replaceWith($element, ...$nodes);
-    }
-
-    /**
-     * Replaces the element's HTML markup verbatim (no sanitization is applied).
-     */
-    public function setInnerHtml(Element $element, string $html): void
-    {
-        $this->engine->setInnerHtml($element, $html);
+        return $this->engine->removeChild($this->document, $child);
     }
 
     public function invalidate(): void
@@ -217,8 +226,22 @@ final class IndexedHtmlDocument
         return $this->document;
     }
 
-    public function saveHtml(?Node $node = null): string
+    /**
+     * @internal
+     */
+    public function engine(): IndexedTreeEngine
     {
-        return $this->document->saveHtml($node);
+        return $this->engine;
+    }
+
+    public function saveHtml(Node|IndexedElement|IndexedDocumentFragment|null $node = null): string
+    {
+        $native = match (true) {
+            $node instanceof IndexedElement => $node->element(),
+            $node instanceof IndexedDocumentFragment => $node->fragment(),
+            default => $node,
+        };
+
+        return $this->document->saveHtml($native);
     }
 }

@@ -33,13 +33,15 @@ final class ScopedQueryTest extends TestCase
         self::assertSame(['1', '2'], array_map(static fn($el): string => $el->textContent ?? '', $items->toArray()));
         self::assertSame('1', $doc->querySelector('main.ctx .item', $s1)?->textContent);
 
-        // Native parity (element identity) on scoped queries
-        $nativeItems = $s1->querySelectorAll('main.ctx .item');
+        // Native parity (element identity) on scoped queries and direct $s1->querySelector*()
+        $nativeItems = $s1->element()->querySelectorAll('main.ctx .item');
         self::assertSame($nativeItems->length, $items->length);
         foreach ($nativeItems as $i => $el) {
-            self::assertSame($el, $items->item($i));
+            self::assertSame($el, $items->item($i)?->element());
         }
-        self::assertSame($s1->querySelector('main.ctx .item'), $doc->querySelector('main.ctx .item', $s1));
+        self::assertSame($s1->element()->querySelector('main.ctx .item'), $doc->querySelector('main.ctx .item', $s1)->element());
+        self::assertSame($doc->querySelector('main.ctx .item', $s1), $s1->querySelector('main.ctx .item'));
+        self::assertSame($items->toArray(), $s1->querySelectorAll('main.ctx .item')->toArray());
     }
 
     public function testEmptyScopeStillValidatesTier2Syntax(): void
@@ -66,11 +68,12 @@ final class ScopedQueryTest extends TestCase
     public function testDetachedOwnedScopeDelegatesToNativeWithoutIndexRebuild(): void
     {
         $doc = IndexedHtmlDocument::createFromString('<!DOCTYPE html><div id="a"></div>', lazyIndex: true);
-        $detached = $doc->document()->createElement('div');
+        $detached = $doc->createElement('div');
         $detached->innerHTML = '<span class="in">detached</span>';
 
         self::assertSame('detached', $doc->querySelector('.in', $detached)?->textContent);
         self::assertSame(1, $doc->querySelectorAll('span.in', $detached)->length);
+        self::assertSame('detached', $detached->querySelector('.in')?->textContent);
         self::assertTrue($doc->isDirty());
     }
 

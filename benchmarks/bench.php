@@ -284,7 +284,7 @@ if (in_array('--list-queries', $args, true)) {
         $plan = $planner->plan($selector);
         $tier = match (true) {
             $plan->nativeFallback => 'Tier 3 (Native)',
-            count($plan->branches) === 1 && $plan->branches[0]->isPureSimple => 'Tier 1 (Pure Index)',
+            array_all($plan->branches, static fn($b): bool => $b->isPureSimple) => 'Tier 1 (Pure Index)',
             default => 'Tier 2 (Hybrid)',
         };
         echo sprintf(
@@ -455,7 +455,7 @@ gc_collect_cycles();
 $incStart = hrtime(true);
 for ($i = 0; $i < 200; $i++) {
     $frag = $mutIndexed->createFragment($fragHtml);
-    $mutIndexed->append($feed, $frag);
+    $feed->append($frag);
     $mutIndexed->querySelectorAll('.featured');
 }
 $incMs = (hrtime(true) - $incStart) / 1_000_000.0;

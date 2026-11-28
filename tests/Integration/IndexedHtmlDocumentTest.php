@@ -94,12 +94,12 @@ final class IndexedHtmlDocumentTest extends TestCase
         self::assertNotNull($hero);
         self::assertSame(1, $doc->indexStats()->rebuildCount);
 
-        $doc->setAttribute($hero, 'id', 'hero-v2');
+        $hero->setAttribute('id', 'hero-v2');
         self::assertNull($doc->getElementById('hero'));
         self::assertSame($hero, $doc->getElementById('hero-v2'));
         self::assertSame($hero, $doc->querySelector('#hero-v2'));
 
-        $doc->remove($hero);
+        $hero->remove();
         self::assertNull($doc->getElementById('hero-v2'));
         self::assertSame(1, $doc->indexStats()->rebuildCount);
     }

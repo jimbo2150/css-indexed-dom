@@ -4,18 +4,23 @@ declare(strict_types=1);
 
 namespace Jimbo2150\CssIndexedDom\Internal;
 
+use Dom\AdjacentPosition;
+use Dom\Attr;
 use Dom\DocumentFragment;
 use Dom\Element;
 use Dom\HTMLDocument;
 use Dom\Node;
 use InvalidArgumentException;
 use Jimbo2150\CssIndexedDom\IndexedDocumentFragment;
+use Jimbo2150\CssIndexedDom\IndexedElement;
 use Jimbo2150\CssIndexedDom\IndexStats;
 use Jimbo2150\CssIndexedDom\NodeList;
+use WeakMap;
+use WeakReference;
 
 /**
- * Shared query, planning, and O(subtree) incremental mutation engine for
- * `IndexedHtmlDocument` and `IndexedDocumentFragment`.
+ * Shared query, wrapper identity, planning, and O(subtree) incremental mutation engine
+ * for `IndexedHtmlDocument`, `IndexedDocumentFragment`, and `IndexedElement`.
  *
  * @internal
  */
@@ -25,11 +30,17 @@ final class IndexedTreeEngine
     private const int TIER2_FALLBACK_MAX_FLOOR = 4;
     private const int TIER2_QUERY_SELECTOR_MATCH_BUDGET = 32;
 
+    /** @var ?WeakMap<HTMLDocument|DocumentFragment, WeakReference<self>> */
+    private static ?WeakMap $enginesByRoot = null;
+
     private ?DomIndex $index = null;
     private readonly bool $quirksMode;
     private readonly Element $syntaxProbeElement;
     private readonly SelectorPlanner $planner;
     private int $rebuildCount = 0;
+
+    /** @var WeakMap<Element, WeakReference<IndexedElement>> */
+    private WeakMap $elementWrappers;
 
     public function __construct(
         public readonly HTMLDocument $document,
@@ -37,6 +48,7 @@ final class IndexedTreeEngine
         bool $lazyIndex = false,
         ?SelectorPlanner $planner = null,
         private readonly ?int $stride = null,
+        bool $registerRoot = true,
     ) {
         $probe = $this->document->createElement('div');
         $probe->className = 'A';
@@ -44,10 +56,45 @@ final class IndexedTreeEngine
         $probe->className = '';
         $this->syntaxProbeElement = $probe;
         $this->planner = $planner ?? SelectorPlanner::shared();
+        $this->elementWrappers = new WeakMap();
+
+        if ($registerRoot) {
+            self::$enginesByRoot ??= new WeakMap();
+            self::$enginesByRoot[$this->root] = WeakReference::create($this);
+        }
 
         if (!$lazyIndex) {
             $this->rebuild();
         }
+    }
+
+    public static function forRoot(HTMLDocument|DocumentFragment $root): ?self
+    {
+        if (self::$enginesByRoot === null || !isset(self::$enginesByRoot[$root])) {
+            return null;
+        }
+
+        return self::$enginesByRoot[$root]->get();
+    }
+
+    public function wrapElement(Element $element): IndexedElement
+    {
+        $existing = isset($this->elementWrappers[$element]) ? $this->elementWrappers[$element]->get() : null;
+        if ($existing !== null) {
+            return $existing;
+        }
+
+        $wrapper = new IndexedElement($element, $this);
+        $this->elementWrappers[$element] = WeakReference::create($wrapper);
+
+        return $wrapper;
+    }
+
+    public function assertOwnedAndWrap(Element $element, string $label = 'Element'): IndexedElement
+    {
+        $this->assertOwnedNode($element, $label);
+
+        return $this->wrapElement($element);
     }
 
     public function invalidate(): void
@@ -93,30 +140,36 @@ final class IndexedTreeEngine
         );
     }
 
-    public function querySelectorAll(string $selectors, ?Element $scope = null): NodeList
+    public function directElementChildren(HTMLDocument|DocumentFragment|Element $parent): NodeList
     {
-        if ($scope !== null) {
-            $this->assertOwnedNode($scope, 'Scope element');
-            if ($scope->getRootNode() !== $this->root) {
-                return NodeList::fromQueryResult($scope->querySelectorAll($selectors));
+        return NodeList::fromIndexedElements($this->collectDirectElementChildren($parent), $this);
+    }
+
+    public function querySelectorAll(string $selectors, Element|IndexedElement|null $scope = null): NodeList
+    {
+        $scopeEl = $this->unwrapOptionalElement($scope);
+        if ($scopeEl !== null) {
+            $this->assertOwnedNode($scopeEl, 'Scope element');
+            if ($scopeEl->getRootNode() !== $this->root) {
+                return NodeList::fromQueryResult($scopeEl->querySelectorAll($selectors), $this);
             }
         }
 
         $plan = $this->planner->plan($selectors);
         if ($plan->nativeFallback) {
-            return NodeList::fromQueryResult(($scope ?? $this->root)->querySelectorAll($selectors));
+            return NodeList::fromQueryResult(($scopeEl ?? $this->root)->querySelectorAll($selectors), $this);
         }
 
         $index = $this->ensureIndex();
 
         $bounds = null;
-        if ($scope !== null) {
-            $bounds = $index->scopeBounds($scope);
+        if ($scopeEl !== null) {
+            $bounds = $index->scopeBounds($scopeEl);
             if ($bounds === null) {
-                return NodeList::fromQueryResult($scope->querySelectorAll($selectors));
+                return NodeList::fromQueryResult($scopeEl->querySelectorAll($selectors), $this);
             }
 
-            if ($scope->firstElementChild === null) {
+            if ($scopeEl->firstElementChild === null) {
                 $this->probeAllTier2Branches($plan->branches);
 
                 return new NodeList();
@@ -132,15 +185,15 @@ final class IndexedTreeEngine
         $totalTier2Candidates = 0;
 
         foreach ($plan->branches as $branch) {
-            if ($scope === null && !$isMultiBranch && $branch->isPureSimple) {
+            if ($scopeEl === null && !$isMultiBranch && $branch->isPureSimple) {
                 if ($branch->tag === null && count($branch->classes) === 1 && $branch->ids === []) {
-                    return $index->getClassNodeList($branch->classes[0]);
+                    return NodeList::fromIndexedElements($index->getClassValues($branch->classes[0]), $this);
                 }
                 if ($branch->tag !== null && $branch->classes === [] && $branch->ids === []) {
-                    return $index->getTagNodeList($branch->tag);
+                    return NodeList::fromIndexedElements($index->getTagValues($branch->tag), $this);
                 }
                 if ($branch->tag === null && $branch->classes === [] && count($branch->ids) === 1) {
-                    return $index->getIdNodeList($branch->ids[0]);
+                    return NodeList::fromIndexedElements($index->getIdValues($branch->ids[0]), $this);
                 }
             }
 
@@ -148,7 +201,7 @@ final class IndexedTreeEngine
 
             if ($branch->isPureSimple) {
                 if (!$isMultiBranch) {
-                    return new NodeList(array_values($candidates));
+                    return NodeList::fromIndexedElements(array_values($candidates), $this);
                 }
                 $merged += $candidates;
                 continue;
@@ -157,7 +210,7 @@ final class IndexedTreeEngine
             $candidateCount = count($candidates);
             $totalTier2Candidates += $candidateCount;
             if ($totalTier2Candidates > $fallbackLimit) {
-                return NodeList::fromQueryResult(($scope ?? $this->root)->querySelectorAll($selectors));
+                return NodeList::fromQueryResult(($scopeEl ?? $this->root)->querySelectorAll($selectors), $this);
             }
 
             if ($candidateCount === 0) {
@@ -173,7 +226,7 @@ final class IndexedTreeEngine
             }
 
             if (!$isMultiBranch) {
-                return new NodeList(array_values($matched));
+                return NodeList::fromIndexedElements(array_values($matched), $this);
             }
             $merged += $matched;
         }
@@ -184,17 +237,19 @@ final class IndexedTreeEngine
 
         ksort($merged, SORT_NUMERIC);
 
-        return new NodeList(array_values($merged));
+        return NodeList::fromIndexedElements(array_values($merged), $this);
     }
 
-    public function getElementById(string $elementId): ?Element
+    public function getElementById(string $elementId): ?IndexedElement
     {
         if ($elementId === '') {
             return null;
         }
 
         if ($this->index === null) {
-            return $this->document->getElementById($elementId);
+            $native = $this->document->getElementById($elementId);
+
+            return $native !== null ? $this->wrapElement($native) : null;
         }
 
         $bucket = $this->index->getIdBucket($elementId);
@@ -203,24 +258,27 @@ final class IndexedTreeEngine
         }
 
         if (!$this->quirksMode) {
-            return $bucket[array_key_first($bucket)];
+            return $this->wrapElement($bucket[array_key_first($bucket)]);
         }
 
         foreach ($bucket as $element) {
             if ($element->id === $elementId) {
-                return $element;
+                return $this->wrapElement($element);
             }
         }
 
         return null;
     }
 
-    public function querySelector(string $selectors, ?Element $scope = null): ?Element
+    public function querySelector(string $selectors, Element|IndexedElement|null $scope = null): ?IndexedElement
     {
-        if ($scope !== null) {
-            $this->assertOwnedNode($scope, 'Scope element');
-            if ($scope->getRootNode() !== $this->root) {
-                return $scope->querySelector($selectors);
+        $scopeEl = $this->unwrapOptionalElement($scope);
+        if ($scopeEl !== null) {
+            $this->assertOwnedNode($scopeEl, 'Scope element');
+            if ($scopeEl->getRootNode() !== $this->root) {
+                $native = $scopeEl->querySelector($selectors);
+
+                return $native !== null ? $this->wrapElement($native) : null;
             }
         }
 
@@ -228,7 +286,7 @@ final class IndexedTreeEngine
 
         if (
             $this->root instanceof HTMLDocument
-            && $scope === null
+            && $scopeEl === null
             && !$this->quirksMode
             && !$plan->nativeFallback
             && count($plan->branches) === 1
@@ -238,27 +296,33 @@ final class IndexedTreeEngine
                 if ($this->index !== null) {
                     $bucket = $this->index->getIdBucket($only->ids[0]);
 
-                    return $bucket === [] ? null : $bucket[array_key_first($bucket)];
+                    return $bucket === [] ? null : $this->wrapElement($bucket[array_key_first($bucket)]);
                 }
 
-                return $this->document->getElementById($only->ids[0]);
+                $native = $this->document->getElementById($only->ids[0]);
+
+                return $native !== null ? $this->wrapElement($native) : null;
             }
         }
 
         if ($plan->nativeFallback) {
-            return ($scope ?? $this->root)->querySelector($selectors);
+            $native = ($scopeEl ?? $this->root)->querySelector($selectors);
+
+            return $native !== null ? $this->wrapElement($native) : null;
         }
 
         $index = $this->ensureIndex();
 
         $bounds = null;
-        if ($scope !== null) {
-            $bounds = $index->scopeBounds($scope);
+        if ($scopeEl !== null) {
+            $bounds = $index->scopeBounds($scopeEl);
             if ($bounds === null) {
-                return $scope->querySelector($selectors);
+                $native = $scopeEl->querySelector($selectors);
+
+                return $native !== null ? $this->wrapElement($native) : null;
             }
 
-            if ($scope->firstElementChild === null) {
+            if ($scopeEl->firstElementChild === null) {
                 $this->probeAllTier2Branches($plan->branches);
 
                 return null;
@@ -296,7 +360,9 @@ final class IndexedTreeEngine
                     break;
                 }
                 if (++$missCount >= self::TIER2_QUERY_SELECTOR_MATCH_BUDGET) {
-                    return ($scope ?? $this->root)->querySelector($selectors);
+                    $native = ($scopeEl ?? $this->root)->querySelector($selectors);
+
+                    return $native !== null ? $this->wrapElement($native) : null;
                 }
             }
 
@@ -305,7 +371,7 @@ final class IndexedTreeEngine
             }
         }
 
-        return $bestElement;
+        return $bestElement !== null ? $this->wrapElement($bestElement) : null;
     }
 
     public function addClass(Element $element, string ...$tokens): void
@@ -334,6 +400,32 @@ final class IndexedTreeEngine
         return $result;
     }
 
+    public function replaceClass(Element $element, string $token, string $newToken): bool
+    {
+        $this->assertOwnedNode($element, 'Target element');
+        $oldClassName = $this->index !== null ? $element->className : '';
+        $result = $element->classList->replace($token, $newToken);
+        $this->syncElementClass($element, $oldClassName);
+
+        return $result;
+    }
+
+    public function setClassName(Element $element, string $value): void
+    {
+        $this->assertOwnedNode($element, 'Target element');
+        $oldClassName = $this->index !== null ? $element->className : '';
+        $element->className = $value;
+        $this->syncElementClass($element, $oldClassName);
+    }
+
+    public function setId(Element $element, string $value): void
+    {
+        $this->assertOwnedNode($element, 'Target element');
+        $oldId = $this->index !== null ? $element->id : '';
+        $element->id = $value;
+        $this->syncElementId($element, $oldId);
+    }
+
     public function setAttribute(Element $element, string $qualifiedName, string $value): void
     {
         $this->assertOwnedNode($element, 'Target element');
@@ -353,6 +445,21 @@ final class IndexedTreeEngine
         }
     }
 
+    public function setAttributeNS(Element $element, ?string $namespace, string $qualifiedName, string $value): void
+    {
+        $this->assertOwnedNode($element, 'Target element');
+        $track = $this->index !== null;
+        $oldClass = $track ? $element->className : '';
+        $oldId = $track ? $element->id : '';
+
+        $element->setAttributeNS($namespace, $qualifiedName, $value);
+
+        if ($track) {
+            $this->syncElementClass($element, $oldClass);
+            $this->syncElementId($element, $oldId);
+        }
+    }
+
     public function removeAttribute(Element $element, string $qualifiedName): void
     {
         $this->assertOwnedNode($element, 'Target element');
@@ -368,6 +475,21 @@ final class IndexedTreeEngine
         if ($trackClass) {
             $this->syncElementClass($element, $oldClass);
         } elseif ($trackId) {
+            $this->syncElementId($element, $oldId);
+        }
+    }
+
+    public function removeAttributeNS(Element $element, ?string $namespace, string $localName): void
+    {
+        $this->assertOwnedNode($element, 'Target element');
+        $track = $this->index !== null;
+        $oldClass = $track ? $element->className : '';
+        $oldId = $track ? $element->id : '';
+
+        $element->removeAttributeNS($namespace, $localName);
+
+        if ($track) {
+            $this->syncElementClass($element, $oldClass);
             $this->syncElementId($element, $oldId);
         }
     }
@@ -393,134 +515,300 @@ final class IndexedTreeEngine
         return $result;
     }
 
+    public function setAttributeNode(Element $element, Attr $attr): ?Attr
+    {
+        $this->assertOwnedNode($element, 'Target element');
+        $track = $this->index !== null;
+        $oldClass = $track ? $element->className : '';
+        $oldId = $track ? $element->id : '';
+
+        $result = $element->setAttributeNode($attr);
+
+        if ($track) {
+            $this->syncElementClass($element, $oldClass);
+            $this->syncElementId($element, $oldId);
+        }
+
+        return $result;
+    }
+
+    public function setAttributeNodeNS(Element $element, Attr $attr): ?Attr
+    {
+        $this->assertOwnedNode($element, 'Target element');
+        $track = $this->index !== null;
+        $oldClass = $track ? $element->className : '';
+        $oldId = $track ? $element->id : '';
+
+        $result = $element->setAttributeNodeNS($attr);
+
+        if ($track) {
+            $this->syncElementClass($element, $oldClass);
+            $this->syncElementId($element, $oldId);
+        }
+
+        return $result;
+    }
+
+    public function removeAttributeNode(Element $element, Attr $attr): Attr
+    {
+        $this->assertOwnedNode($element, 'Target element');
+        $track = $this->index !== null;
+        $oldClass = $track ? $element->className : '';
+        $oldId = $track ? $element->id : '';
+
+        $result = $element->removeAttributeNode($attr);
+
+        if ($track) {
+            $this->syncElementClass($element, $oldClass);
+            $this->syncElementId($element, $oldId);
+        }
+
+        return $result;
+    }
+
     public function remove(Element $element): void
     {
         $this->assertOwnedNode($element, 'Target element');
         $element->remove();
 
+        $this->removeSubtreeIfIndexed($element);
+    }
+
+    public function removeSubtreeIfIndexed(Element $element): void
+    {
         if ($this->index !== null && $this->index->isIndexed($element)) {
             $this->index->removeSubtree($element);
         }
     }
 
     public function append(
-        HTMLDocument|DocumentFragment|Element|IndexedDocumentFragment $parent,
-        Node|IndexedDocumentFragment|string ...$nodes,
+        HTMLDocument|DocumentFragment|Element|IndexedElement|IndexedDocumentFragment $parent,
+        Node|IndexedElement|IndexedDocumentFragment|string ...$nodes,
     ): void {
         $invalidatedFragments = [];
+        $emptiedEngines = [];
         $parentNode = $this->unwrapParent($parent, $invalidatedFragments);
         $nativeNodes = $this->unwrapNodes($nodes, $invalidatedFragments);
         $moved = $this->collectMovedElements($nativeNodes);
+        $crossMoved = $this->collectCrossTreeMoves($nativeNodes, $emptiedEngines);
         $excluded = $this->buildExcludedOidMap($moved, []);
 
         $anchorBefore = $this->lastElementOutside($parentNode, $excluded);
 
         $parentNode->append(...$nativeNodes);
 
-        $this->finalizeStructuralMutation($parentNode, $anchorBefore, null, [], $moved, $invalidatedFragments);
+        $this->finalizeStructuralMutation(
+            $parentNode,
+            $anchorBefore,
+            null,
+            [],
+            $moved,
+            $invalidatedFragments,
+            $emptiedEngines,
+            $crossMoved,
+        );
     }
 
     public function prepend(
-        HTMLDocument|DocumentFragment|Element|IndexedDocumentFragment $parent,
-        Node|IndexedDocumentFragment|string ...$nodes,
+        HTMLDocument|DocumentFragment|Element|IndexedElement|IndexedDocumentFragment $parent,
+        Node|IndexedElement|IndexedDocumentFragment|string ...$nodes,
     ): void {
         $invalidatedFragments = [];
+        $emptiedEngines = [];
         $parentNode = $this->unwrapParent($parent, $invalidatedFragments);
         $nativeNodes = $this->unwrapNodes($nodes, $invalidatedFragments);
         $moved = $this->collectMovedElements($nativeNodes);
+        $crossMoved = $this->collectCrossTreeMoves($nativeNodes, $emptiedEngines);
         $excluded = $this->buildExcludedOidMap($moved, []);
 
         $anchorAfter = $this->firstElementOutside($parentNode, $excluded);
 
         $parentNode->prepend(...$nativeNodes);
 
-        $this->finalizeStructuralMutation($parentNode, null, $anchorAfter, [], $moved, $invalidatedFragments);
+        $this->finalizeStructuralMutation(
+            $parentNode,
+            null,
+            $anchorAfter,
+            [],
+            $moved,
+            $invalidatedFragments,
+            $emptiedEngines,
+            $crossMoved,
+        );
     }
 
     public function replaceChildren(
-        HTMLDocument|DocumentFragment|Element|IndexedDocumentFragment $parent,
-        Node|IndexedDocumentFragment|string ...$nodes,
+        HTMLDocument|DocumentFragment|Element|IndexedElement|IndexedDocumentFragment $parent,
+        Node|IndexedElement|IndexedDocumentFragment|string ...$nodes,
     ): void {
         $invalidatedFragments = [];
+        $emptiedEngines = [];
         $parentNode = $this->unwrapParent($parent, $invalidatedFragments);
         $nativeNodes = $this->unwrapNodes($nodes, $invalidatedFragments);
         $moved = $this->collectMovedElements($nativeNodes);
+        $crossMoved = $this->collectCrossTreeMoves($nativeNodes, $emptiedEngines);
         $oldChildren = $this->collectDirectElementChildren($parentNode);
 
         $parentNode->replaceChildren(...$nativeNodes);
 
-        $this->finalizeStructuralMutation($parentNode, null, null, $oldChildren, $moved, $invalidatedFragments);
+        $this->finalizeStructuralMutation(
+            $parentNode,
+            null,
+            null,
+            $oldChildren,
+            $moved,
+            $invalidatedFragments,
+            $emptiedEngines,
+            $crossMoved,
+        );
+    }
+
+    public function appendChild(
+        HTMLDocument|DocumentFragment|Element|IndexedElement|IndexedDocumentFragment $parent,
+        Node|IndexedElement|IndexedDocumentFragment $node,
+    ): Node|IndexedElement {
+        $invalidatedFragments = [];
+        $emptiedEngines = [];
+        $parentNode = $this->unwrapParent($parent, $invalidatedFragments);
+        $nativeNode = $this->unwrapSingleNode($node, $invalidatedFragments);
+        $moved = $nativeNode instanceof Element && $this->index?->isIndexed($nativeNode) === true
+            ? [$nativeNode]
+            : [];
+        $crossMoved = $this->collectCrossTreeMoves([$nativeNode], $emptiedEngines);
+        $excluded = $this->buildExcludedOidMap($moved, []);
+
+        $anchorBefore = $this->lastElementOutside($parentNode, $excluded);
+
+        $result = $parentNode->appendChild($nativeNode);
+
+        $this->finalizeStructuralMutation(
+            $parentNode,
+            $anchorBefore,
+            null,
+            [],
+            $moved,
+            $invalidatedFragments,
+            $emptiedEngines,
+            $crossMoved,
+        );
+
+        return $result instanceof Element ? $this->wrapElement($result) : $result;
     }
 
     public function insertBefore(
-        HTMLDocument|DocumentFragment|Element|IndexedDocumentFragment $parent,
-        Node|IndexedDocumentFragment $node,
-        ?Node $child = null,
-    ): Node {
+        HTMLDocument|DocumentFragment|Element|IndexedElement|IndexedDocumentFragment $parent,
+        Node|IndexedElement|IndexedDocumentFragment $node,
+        Node|IndexedElement|null $child = null,
+    ): Node|IndexedElement {
         $invalidatedFragments = [];
+        $emptiedEngines = [];
         $parentNode = $this->unwrapParent($parent, $invalidatedFragments);
-        if ($child !== null) {
-            $this->assertOwnedNode($child, 'Reference node');
+        $nativeChild = $child instanceof IndexedElement ? $child->element() : $child;
+        if ($nativeChild !== null) {
+            $this->assertOwnedNode($nativeChild, 'Reference node');
         }
 
         $nativeNode = $this->unwrapSingleNode($node, $invalidatedFragments);
         $moved = $nativeNode instanceof Element && $this->index?->isIndexed($nativeNode) === true
             ? [$nativeNode]
             : [];
+        $crossMoved = $this->collectCrossTreeMoves([$nativeNode], $emptiedEngines);
         $excluded = $this->buildExcludedOidMap($moved, []);
 
         $anchorBefore = null;
         $anchorAfter = null;
-        if ($child === null) {
+        if ($nativeChild === null) {
             $anchorBefore = $this->lastElementOutside($parentNode, $excluded);
-        } elseif ($child->parentNode === $parentNode) {
-            $anchorBefore = $this->previousElementOutside($child, $excluded);
-            $anchorAfter = $child instanceof Element && !isset($excluded[spl_object_id($child)])
-                ? $child
-                : $this->nextElementOutside($child, $excluded);
+        } elseif ($nativeChild->parentNode === $parentNode) {
+            $anchorBefore = $this->previousElementOutside($nativeChild, $excluded);
+            $anchorAfter = $nativeChild instanceof Element && !isset($excluded[spl_object_id($nativeChild)])
+                ? $nativeChild
+                : $this->nextElementOutside($nativeChild, $excluded);
         }
 
-        $result = $parentNode->insertBefore($nativeNode, $child);
+        $result = $parentNode->insertBefore($nativeNode, $nativeChild);
 
-        $this->finalizeStructuralMutation($parentNode, $anchorBefore, $anchorAfter, [], $moved, $invalidatedFragments);
+        $this->finalizeStructuralMutation(
+            $parentNode,
+            $anchorBefore,
+            $anchorAfter,
+            [],
+            $moved,
+            $invalidatedFragments,
+            $emptiedEngines,
+            $crossMoved,
+        );
 
-        return $result;
+        return $result instanceof Element ? $this->wrapElement($result) : $result;
     }
 
     public function replaceChild(
-        HTMLDocument|DocumentFragment|Element|IndexedDocumentFragment $parent,
-        Node|IndexedDocumentFragment $node,
-        Node $child,
-    ): Node {
+        HTMLDocument|DocumentFragment|Element|IndexedElement|IndexedDocumentFragment $parent,
+        Node|IndexedElement|IndexedDocumentFragment $node,
+        Node|IndexedElement $child,
+    ): Node|IndexedElement {
         $invalidatedFragments = [];
+        $emptiedEngines = [];
         $parentNode = $this->unwrapParent($parent, $invalidatedFragments);
-        $this->assertOwnedNode($child, 'Replaced child node');
+        $nativeChild = $child instanceof IndexedElement ? $child->element() : $child;
+        $this->assertOwnedNode($nativeChild, 'Replaced child node');
 
         $nativeNode = $this->unwrapSingleNode($node, $invalidatedFragments);
         $moved = $nativeNode instanceof Element && $this->index?->isIndexed($nativeNode) === true
             ? [$nativeNode]
             : [];
-        $oldRemoved = $child instanceof Element ? [$child] : [];
+        $crossMoved = $this->collectCrossTreeMoves([$nativeNode], $emptiedEngines);
+        $oldRemoved = $nativeChild instanceof Element ? [$nativeChild] : [];
         $excluded = $this->buildExcludedOidMap($moved, $oldRemoved);
 
         $anchorBefore = null;
         $anchorAfter = null;
-        if ($child->parentNode === $parentNode) {
-            $anchorBefore = $this->previousElementOutside($child, $excluded);
-            $anchorAfter = $this->nextElementOutside($child, $excluded);
+        if ($nativeChild->parentNode === $parentNode) {
+            $anchorBefore = $this->previousElementOutside($nativeChild, $excluded);
+            $anchorAfter = $this->nextElementOutside($nativeChild, $excluded);
         }
 
-        $result = $parentNode->replaceChild($nativeNode, $child);
+        $result = $parentNode->replaceChild($nativeNode, $nativeChild);
 
-        $this->finalizeStructuralMutation($parentNode, $anchorBefore, $anchorAfter, $oldRemoved, $moved, $invalidatedFragments);
+        $this->finalizeStructuralMutation(
+            $parentNode,
+            $anchorBefore,
+            $anchorAfter,
+            $oldRemoved,
+            $moved,
+            $invalidatedFragments,
+            $emptiedEngines,
+            $crossMoved,
+        );
+
+        return $result instanceof Element ? $this->wrapElement($result) : $result;
+    }
+
+    public function removeChild(
+        HTMLDocument|DocumentFragment|Element|IndexedElement|IndexedDocumentFragment $parent,
+        Node|IndexedElement $child,
+    ): Node|IndexedElement {
+        $invalidatedFragments = [];
+        $parentNode = $this->unwrapParent($parent, $invalidatedFragments);
+        $nativeChild = $child instanceof IndexedElement ? $child->element() : $child;
+        $this->assertOwnedNode($nativeChild, 'Child node');
+
+        $result = $parentNode->removeChild($nativeChild);
+
+        if ($result instanceof Element) {
+            $this->removeSubtreeIfIndexed($result);
+
+            return $this->wrapElement($result);
+        }
 
         return $result;
     }
 
-    public function before(Element $element, Node|IndexedDocumentFragment|string ...$nodes): void
+    public function before(Element $element, Node|IndexedElement|IndexedDocumentFragment|string ...$nodes): void
     {
         $this->assertOwnedNode($element, 'Target element');
         $emptiedFragments = [];
+        $emptiedEngines = [];
         $nativeNodes = $this->unwrapNodes($nodes, $emptiedFragments);
 
         $parent = $element->parentNode;
@@ -530,6 +818,7 @@ final class IndexedTreeEngine
         $parentNode = $this->assertParentNode($parent);
 
         $moved = $this->collectMovedElements($nativeNodes);
+        $crossMoved = $this->collectCrossTreeMoves($nativeNodes, $emptiedEngines);
         $excluded = $this->buildExcludedOidMap($moved, []);
 
         $anchorBefore = $this->previousElementOutside($element, $excluded);
@@ -539,13 +828,23 @@ final class IndexedTreeEngine
 
         $element->before(...$nativeNodes);
 
-        $this->finalizeStructuralMutation($parentNode, $anchorBefore, $anchorAfter, [], $moved, $emptiedFragments);
+        $this->finalizeStructuralMutation(
+            $parentNode,
+            $anchorBefore,
+            $anchorAfter,
+            [],
+            $moved,
+            $emptiedFragments,
+            $emptiedEngines,
+            $crossMoved,
+        );
     }
 
-    public function after(Element $element, Node|IndexedDocumentFragment|string ...$nodes): void
+    public function after(Element $element, Node|IndexedElement|IndexedDocumentFragment|string ...$nodes): void
     {
         $this->assertOwnedNode($element, 'Target element');
         $emptiedFragments = [];
+        $emptiedEngines = [];
         $nativeNodes = $this->unwrapNodes($nodes, $emptiedFragments);
 
         $parent = $element->parentNode;
@@ -555,6 +854,7 @@ final class IndexedTreeEngine
         $parentNode = $this->assertParentNode($parent);
 
         $moved = $this->collectMovedElements($nativeNodes);
+        $crossMoved = $this->collectCrossTreeMoves($nativeNodes, $emptiedEngines);
         $excluded = $this->buildExcludedOidMap($moved, []);
 
         $anchorBefore = !isset($excluded[spl_object_id($element)])
@@ -564,13 +864,23 @@ final class IndexedTreeEngine
 
         $element->after(...$nativeNodes);
 
-        $this->finalizeStructuralMutation($parentNode, $anchorBefore, $anchorAfter, [], $moved, $emptiedFragments);
+        $this->finalizeStructuralMutation(
+            $parentNode,
+            $anchorBefore,
+            $anchorAfter,
+            [],
+            $moved,
+            $emptiedFragments,
+            $emptiedEngines,
+            $crossMoved,
+        );
     }
 
-    public function replaceWith(Element $element, Node|IndexedDocumentFragment|string ...$nodes): void
+    public function replaceWith(Element $element, Node|IndexedElement|IndexedDocumentFragment|string ...$nodes): void
     {
         $this->assertOwnedNode($element, 'Target element');
         $emptiedFragments = [];
+        $emptiedEngines = [];
         $nativeNodes = $this->unwrapNodes($nodes, $emptiedFragments);
 
         $parent = $element->parentNode;
@@ -580,6 +890,7 @@ final class IndexedTreeEngine
         $parentNode = $this->assertParentNode($parent);
 
         $moved = $this->collectMovedElements($nativeNodes);
+        $crossMoved = $this->collectCrossTreeMoves($nativeNodes, $emptiedEngines);
         $oldRemoved = [$element];
         $excluded = $this->buildExcludedOidMap($moved, $oldRemoved);
 
@@ -588,7 +899,105 @@ final class IndexedTreeEngine
 
         $element->replaceWith(...$nativeNodes);
 
-        $this->finalizeStructuralMutation($parentNode, $anchorBefore, $anchorAfter, $oldRemoved, $moved, $emptiedFragments);
+        $this->finalizeStructuralMutation(
+            $parentNode,
+            $anchorBefore,
+            $anchorAfter,
+            $oldRemoved,
+            $moved,
+            $emptiedFragments,
+            $emptiedEngines,
+            $crossMoved,
+        );
+    }
+
+    public function insertAdjacentElement(
+        Element $element,
+        AdjacentPosition $where,
+        Element|IndexedElement $inserted,
+    ): ?IndexedElement {
+        $this->assertOwnedNode($element, 'Target element');
+        $nativeInserted = $inserted instanceof IndexedElement ? $inserted->element() : $inserted;
+        $this->assertOwnedNode($nativeInserted, 'Inserted element');
+
+        $isSiblingPosition = $where === AdjacentPosition::BeforeBegin || $where === AdjacentPosition::AfterEnd;
+        if ($isSiblingPosition && $element->parentNode === null) {
+            return null;
+        }
+
+        $parentNode = $isSiblingPosition
+            ? $this->assertParentNode($element->parentNode)
+            : $element;
+
+        $moved = $this->index?->isIndexed($nativeInserted) === true ? [$nativeInserted] : [];
+        $emptiedEngines = [];
+        $crossMoved = $this->collectCrossTreeMoves([$nativeInserted], $emptiedEngines);
+        $excluded = $this->buildExcludedOidMap($moved, []);
+
+        [$anchorBefore, $anchorAfter] = match ($where) {
+            AdjacentPosition::BeforeBegin => [
+                $this->previousElementOutside($element, $excluded),
+                !isset($excluded[spl_object_id($element)])
+                    ? $element
+                    : $this->nextElementOutside($element, $excluded),
+            ],
+            AdjacentPosition::AfterEnd => [
+                !isset($excluded[spl_object_id($element)])
+                    ? $element
+                    : $this->previousElementOutside($element, $excluded),
+                $this->nextElementOutside($element, $excluded),
+            ],
+            AdjacentPosition::AfterBegin => [null, $this->firstElementOutside($element, $excluded)],
+            AdjacentPosition::BeforeEnd => [$this->lastElementOutside($element, $excluded), null],
+        };
+
+        $result = $element->insertAdjacentElement($where, $nativeInserted);
+        if ($result === null) {
+            return null;
+        }
+
+        $this->finalizeStructuralMutation(
+            $parentNode,
+            $anchorBefore,
+            $anchorAfter,
+            [],
+            $moved,
+            [],
+            $emptiedEngines,
+            $crossMoved,
+        );
+
+        return $this->wrapElement($result);
+    }
+
+    public function insertAdjacentHTML(Element $element, AdjacentPosition $where, string $html): void
+    {
+        $this->assertOwnedNode($element, 'Target element');
+
+        $isSiblingPosition = $where === AdjacentPosition::BeforeBegin || $where === AdjacentPosition::AfterEnd;
+        if ($isSiblingPosition) {
+            $rawParent = $element->parentNode;
+            if (!$rawParent instanceof Element && !$rawParent instanceof DocumentFragment) {
+                // Delegate directly so native ext-dom throws DOMException(NO_MODIFICATION_ALLOWED_ERR).
+                $element->insertAdjacentHTML($where, $html);
+
+                return;
+            }
+            $parentNode = $rawParent;
+        } else {
+            $parentNode = $element;
+        }
+
+        [$anchorBefore, $anchorAfter] = match ($where) {
+            AdjacentPosition::BeforeBegin => [$this->previousElementOutside($element, []), $element],
+            AdjacentPosition::AfterEnd => [$element, $this->nextElementOutside($element, [])],
+            AdjacentPosition::AfterBegin => [null, $this->firstElementOutside($element, [])],
+            AdjacentPosition::BeforeEnd => [$this->lastElementOutside($element, []), null],
+        };
+
+        $element->insertAdjacentHTML($where, $html);
+
+        $this->finalizeStructuralMutation($parentNode, $anchorBefore, $anchorAfter, [], [], []);
     }
 
     public function setInnerHtml(Element $element, string $html): void
@@ -612,6 +1021,57 @@ final class IndexedTreeEngine
 
         if (!$this->index->insertSubtreesBetween($element, null, null)) {
             $this->rebuild();
+        }
+    }
+
+    public function setOuterHtml(Element $element, string $html): void
+    {
+        $this->assertOwnedNode($element, 'Target element');
+        $rawParent = $element->parentNode;
+        if (!$rawParent instanceof HTMLDocument && !$rawParent instanceof DocumentFragment && !$rawParent instanceof Element) {
+            $element->outerHTML = $html;
+
+            return;
+        }
+
+        $excluded = [spl_object_id($element) => true];
+        $anchorBefore = $this->previousElementOutside($element, $excluded);
+        $anchorAfter = $this->nextElementOutside($element, $excluded);
+
+        $element->outerHTML = $html;
+
+        $this->finalizeStructuralMutation($rawParent, $anchorBefore, $anchorAfter, [$element], [], []);
+    }
+
+    public function setTextContent(Element $element, ?string $value): void
+    {
+        $this->assertOwnedNode($element, 'Target element');
+        $oldChildren = $this->index !== null ? $this->collectDirectElementChildren($element) : [];
+
+        $element->textContent = $value;
+
+        if ($this->index === null) {
+            return;
+        }
+
+        foreach ($oldChildren as $oldChild) {
+            $this->index->removeSubtree($oldChild);
+        }
+    }
+
+    public function setSubstitutedNodeValue(Element $element, string $value): void
+    {
+        $this->assertOwnedNode($element, 'Target element');
+        $oldChildren = $this->index !== null ? $this->collectDirectElementChildren($element) : [];
+
+        $element->substitutedNodeValue = $value;
+
+        if ($this->index === null) {
+            return;
+        }
+
+        foreach ($oldChildren as $oldChild) {
+            $this->index->removeSubtree($oldChild);
         }
     }
 
@@ -698,6 +1158,8 @@ final class IndexedTreeEngine
      * @param list<Element> $oldRemovedRoots
      * @param list<Element> $moved
      * @param list<IndexedDocumentFragment> $emptiedFragments
+     * @param list<self> $emptiedEngines
+     * @param list<array{0: self, 1: Element}> $crossEngineMoved
      */
     private function finalizeStructuralMutation(
         HTMLDocument|DocumentFragment|Element $parentNode,
@@ -706,9 +1168,17 @@ final class IndexedTreeEngine
         array $oldRemovedRoots,
         array $moved,
         array $emptiedFragments,
+        array $emptiedEngines = [],
+        array $crossEngineMoved = [],
     ): void {
         foreach ($emptiedFragments as $fragment) {
             $fragment->invalidate();
+        }
+        foreach ($emptiedEngines as $srcEngine) {
+            $srcEngine->invalidate();
+        }
+        foreach ($crossEngineMoved as [$srcEngine, $movedElement]) {
+            $srcEngine->removeSubtreeIfIndexed($movedElement);
         }
 
         if ($this->index === null) {
@@ -746,6 +1216,11 @@ final class IndexedTreeEngine
         }
     }
 
+    private function unwrapOptionalElement(Element|IndexedElement|null $element): ?Element
+    {
+        return $element instanceof IndexedElement ? $element->element() : $element;
+    }
+
     private function assertOwnedNode(Node $node, string $label): void
     {
         if ($node !== $this->document && $node->ownerDocument !== $this->document) {
@@ -753,7 +1228,7 @@ final class IndexedTreeEngine
         }
     }
 
-    private function assertParentNode(Node $parent): HTMLDocument|DocumentFragment|Element
+    private function assertParentNode(?Node $parent): HTMLDocument|DocumentFragment|Element
     {
         if ($parent instanceof HTMLDocument || $parent instanceof DocumentFragment || $parent instanceof Element) {
             return $parent;
@@ -766,9 +1241,16 @@ final class IndexedTreeEngine
      * @param list<IndexedDocumentFragment> $invalidatedFragments
      */
     private function unwrapParent(
-        HTMLDocument|DocumentFragment|Element|IndexedDocumentFragment $parent,
+        HTMLDocument|DocumentFragment|Element|IndexedElement|IndexedDocumentFragment $parent,
         array &$invalidatedFragments,
     ): HTMLDocument|DocumentFragment|Element {
+        if ($parent instanceof IndexedElement) {
+            $el = $parent->element();
+            $this->assertOwnedNode($el, 'Parent element');
+
+            return $el;
+        }
+
         if ($parent instanceof IndexedDocumentFragment) {
             if ($parent->document() !== $this->document) {
                 throw new InvalidArgumentException('Parent fragment does not belong to this document.');
@@ -799,7 +1281,7 @@ final class IndexedTreeEngine
      * @param list<IndexedDocumentFragment> $emptiedFragments
      */
     private function unwrapSingleNode(
-        Node|IndexedDocumentFragment $node,
+        Node|IndexedElement|IndexedDocumentFragment $node,
         array &$emptiedFragments,
     ): Node {
         if ($node instanceof IndexedDocumentFragment) {
@@ -811,13 +1293,14 @@ final class IndexedTreeEngine
             return $node->fragment();
         }
 
-        $this->assertOwnedNode($node, 'Node argument');
+        $native = $node instanceof IndexedElement ? $node->element() : $node;
+        $this->assertOwnedNode($native, 'Node argument');
 
-        return $node;
+        return $native;
     }
 
     /**
-     * @param array<int|string, Node|IndexedDocumentFragment|string> $nodes
+     * @param array<int|string, Node|IndexedElement|IndexedDocumentFragment|string> $nodes
      * @param list<IndexedDocumentFragment> $emptiedFragments
      * @return list<Node|string>
      */
@@ -853,6 +1336,37 @@ final class IndexedTreeEngine
         }
 
         return $moved;
+    }
+
+    /**
+     * @param list<Node|string> $nativeNodes
+     * @param list<self> $emptiedEngines
+     * @return list<array{0: self, 1: Element}>
+     */
+    private function collectCrossTreeMoves(array $nativeNodes, array &$emptiedEngines): array
+    {
+        $crossMoved = [];
+        foreach ($nativeNodes as $node) {
+            if ($node instanceof DocumentFragment) {
+                $srcEngine = self::forRoot($node);
+                if ($srcEngine !== null && $srcEngine !== $this) {
+                    $emptiedEngines[] = $srcEngine;
+                }
+                continue;
+            }
+
+            if ($node instanceof Element) {
+                $oldRoot = $node->getRootNode();
+                if ($oldRoot !== $this->root && ($oldRoot instanceof HTMLDocument || $oldRoot instanceof DocumentFragment)) {
+                    $srcEngine = self::forRoot($oldRoot);
+                    if ($srcEngine !== null) {
+                        $crossMoved[] = [$srcEngine, $node];
+                    }
+                }
+            }
+        }
+
+        return $crossMoved;
     }
 
     /**

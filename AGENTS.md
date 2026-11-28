@@ -8,15 +8,18 @@ CSS parsing and tokenization are delegated to [`jimbo2150/php-css-typed-om`](htt
 
 ## Architecture Map
 
-- `src/IndexedHtmlDocument.php` — Public facade over `Dom\HTMLDocument` (factories, `querySelectorAll`, `querySelector`, `getElementById`, `createFragment`, mutation helpers, lifecycle).
-- `src/IndexedDocumentFragment.php` — Public facade over `Dom\DocumentFragment` (standalone fragment creation, queries, mutations, lifecycle).
-- `src/NodeList.php` — Spec-faithful immutable snapshot `NodeList` (`Countable`, `IteratorAggregate`, read-only `ArrayAccess`, `public readonly int $length`, `item()`, `toArray()`, `fromNative()`).
+- `src/ParentNode.php` — Public `ParentNode` interface shared across documents, fragments, and elements (`$firstElementChild`, `$lastElementChild`, `$childElementCount`, `$children`, `querySelector`, `querySelectorAll`, `append`, `prepend`, `replaceChildren`).
+- `src/IndexedHtmlDocument.php` — Public `ParentNode` facade over `Dom\HTMLDocument` (factories, `createElement`, `createElementNS`, `wrap`, `querySelectorAll`, `querySelector`, `getElementById`, `createFragment`, document-level mutations, lifecycle).
+- `src/IndexedDocumentFragment.php` — Public `ParentNode` facade over `Dom\DocumentFragment` (standalone fragment creation, `wrap`, queries, fragment-level mutations, lifecycle).
+- `src/IndexedElement.php` — Public `ParentNode` & `Element` facade over `Dom\Element` with dynamic root-engine rebinding, auto-synced properties (`$className`, `$id`, `$classList`, `$innerHTML`, `$outerHTML`, `$textContent`, `$substitutedNodeValue`), and indexed queries/mutations.
+- `src/IndexedTokenList.php` — Index-synchronized `Dom\TokenList` facade (`$element->classList`) holding the owning `IndexedElement`.
+- `src/NodeList.php` — Spec-faithful immutable snapshot `NodeList` (`Countable`, `IteratorAggregate`, read-only `ArrayAccess`, `public readonly int $length`, `item(): ?IndexedElement`, `toArray()`, `fromNative()`), wrapping `IndexedElement` lazily on access.
 - `src/IndexStats.php` — Readonly diagnostic DTO (`elementCount`, `classCount`, `tagCount`, `idCount`, `dirty`, `quirksMode`, `rebuildCount`).
-- `src/Internal/IndexedTreeEngine.php` — Shared query router, bypass fast paths, and O(subtree) mutation-sync engine composed by both public facades.
-- `src/Internal/DomIndex.php` — Iterative zero-recursion Euler-tour `(enter, exit)` tree walker, tag/class/id buckets, C-level `array_intersect_key` intersection, lazy per-bucket sorting, and O(subtree) insert/remove/update.
-- `src/Internal/SelectorPlanner.php`, `SelectorPlan.php`, `CompoundSubject.php` — Hybrid selector planner backed by `CSSSelectorList::parse()` + `CSSTokenizer::tokenize()`, with a bounded 256-entry FIFO cache (skipping selectors > 2048 bytes).
+- `src/Internal/IndexedTreeEngine.php` — Shared query router, `WeakMap`/`WeakReference` wrapper & root registry, cross-tree transfer sync, bypass fast paths, and O(subtree) mutation-sync engine composed by all public facades.
+- `src/Internal/DomIndex.php` — Iterative zero-recursion Euler-tour `(enter, exit)` tree walker, tag/class/id buckets, C-level `array_intersect_key` intersection, lazy per-bucket sorting, packed single-bucket value cache, and O(subtree) insert/remove/update.
+- `src/Internal/SelectorPlanner.php`, `SelectorPlan.php`, `CompoundSubject.php` — Hybrid selector planner backed by `CSSSelectorList::parse()` + `CSSTokenizer` (with `:is()`/`:where()` expansion bounded by depth `8` and branch count `64`, and a bounded 256-entry FIFO cache skipping selectors > 2048 bytes).
 - `src/Internal/ClassTokenParser.php` — WHATWG HTML ASCII whitespace (`\x20`, `\x09`, `\x0A`, `\x0C`, `\x0D`) class tokenizer.
-- `tests/Unit/` & `tests/Integration/` — PHPUnit unit, integration, fragment, mutation-sync, scoped-query, edge-case, and native differential parity tests.
+- `tests/Unit/` & `tests/Integration/` — PHPUnit unit, integration, fragment, `ParentNode`/`IndexedElement`, mutation-sync, scoped-query, edge-case, and native differential parity tests.
 
 ## Non-Negotiable Architectural Invariants
 
@@ -32,7 +35,7 @@ CSS parsing and tokenization are delegated to [`jimbo2150/php-css-typed-om`](htt
 3. **`php-css-typed-om` Token Depth & Fallback Rules:**
    - Increment `$parenDepth` on **both `CSSTokenType::Function` and `CSSTokenType::LeftParenthesis`**, and decrement on `CSSTokenType::RightParenthesis`.
    - Trim leading/trailing `CSSTokenType::Whitespace` and ignore `CSSTokenType::Eof`.
-   - Route `Delim('|')` when `$bracketDepth === 0`, `Delim('&')`, `::`, and `:scope` (at any depth) to Tier 3 (`NATIVE_FALLBACK`).
+   - Route `Delim('|')` when `$bracketDepth === 0`, `Delim('&')`, `::`, `:scope`, and legacy single-colon pseudo-elements (`:before`, `:after`, `:first-line`, `:first-letter`) at any depth to Tier 3 (`NATIVE_FALLBACK`).
 4. **Euler-Tour Gap Indexing & Mutation Sync Safety:**
    - Keep `build()`, `removeSubtree()`, and `insertSubtreesBetween()` strictly iterative (never recursive) to survive arbitrarily deep DOMs.
    - `removeSubtree()` MUST stop backtracking at `$root` and NEVER visit `$root->nextElementSibling`, and MUST clean all four `$unsorted*Buckets` flags (`class`, `id`, `htmlTag`, `foreignTag`) when buckets empty.

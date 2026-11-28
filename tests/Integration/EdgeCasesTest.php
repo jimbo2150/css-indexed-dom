@@ -23,6 +23,13 @@ final class EdgeCasesTest extends TestCase
         self::assertSame(2, $foo->length);
         self::assertSame(['1', '2'], array_map(static fn($el): string => $el->textContent ?? '', $foo->toArray()));
 
+        $quirksIs = $doc->querySelectorAll(':is(.FOO, #MYID)');
+        $nativeQuirksIs = $doc->document()->querySelectorAll(':is(.FOO, #MYID)');
+        self::assertSame(count($nativeQuirksIs), $quirksIs->length);
+        foreach ($nativeQuirksIs as $i => $el) {
+            self::assertSame($el, $quirksIs->item($i)?->element());
+        }
+
         $ids = $doc->querySelectorAll('#MYID');
         self::assertSame(2, $ids->length);
         self::assertSame('1', $doc->querySelector('#MYID')?->textContent);
@@ -36,17 +43,17 @@ final class EdgeCasesTest extends TestCase
         $nativeFoo = $doc->document()->querySelectorAll('.foo');
         self::assertSame(count($nativeFoo), $foo->length);
         foreach ($nativeFoo as $i => $el) {
-            self::assertSame($el, $foo->item($i));
+            self::assertSame($el, $foo->item($i)?->element());
         }
 
         $nativeIds = $doc->document()->querySelectorAll('#MYID');
         self::assertSame(count($nativeIds), $ids->length);
         foreach ($nativeIds as $i => $el) {
-            self::assertSame($el, $ids->item($i));
+            self::assertSame($el, $ids->item($i)?->element());
         }
 
-        self::assertSame($doc->document()->getElementById('myid'), $doc->getElementById('myid'));
-        self::assertSame($doc->document()->getElementById('MYID'), $doc->getElementById('MYID'));
+        self::assertSame($doc->document()->getElementById('myid'), $doc->getElementById('myid')->element());
+        self::assertNull($doc->getElementById('MYID'));
     }
 
     public function testLazyQuirksModeIdNonAsciiClassAndSvgParity(): void
@@ -67,7 +74,7 @@ final class EdgeCasesTest extends TestCase
         self::assertSame(1, $actualÄ->length);
         self::assertSame(count($nativeÄ), $actualÄ->length);
         foreach ($nativeÄ as $i => $el) {
-            self::assertSame($el, $actualÄ->item($i));
+            self::assertSame($el, $actualÄ->item($i)?->element());
         }
 
         // SVG element in quirks mode
@@ -75,7 +82,7 @@ final class EdgeCasesTest extends TestCase
         $actualBox = $doc->querySelectorAll('rect.box');
         self::assertSame(count($nativeBox), $actualBox->length);
         foreach ($nativeBox as $i => $el) {
-            self::assertSame($el, $actualBox->item($i));
+            self::assertSame($el, $actualBox->item($i)?->element());
         }
     }
 
@@ -172,12 +179,20 @@ final class EdgeCasesTest extends TestCase
         $multi = $cumulDoc->querySelectorAll($cumulSelector);
         self::assertSame(count($nativeMulti), $multi->length);
         foreach ($nativeMulti as $i => $el) {
-            self::assertSame($el, $multi->item($i));
+            self::assertSame($el, $multi->item($i)?->element());
         }
 
         // Branch 2 has non-empty candidates all with order >= bestOrder -> must still probe invalid syntax
         $this->expectException(DOMException::class);
         $doc->querySelector('main.wrap, span.cell:not-a-valid-pseudo');
+    }
+
+    public function testIsBranchFollowedByInvalidTier2BranchStillThrowsNativeDomException(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString('<!DOCTYPE html><header class="hdr hero"></header>');
+
+        $this->expectException(DOMException::class);
+        $doc->querySelector('.hdr:is(.hero), .missing:bad-pseudo');
     }
 
     public function testDocumentFragmentParityWithNativeFragmentQueries(): void
@@ -200,9 +215,9 @@ final class EdgeCasesTest extends TestCase
             $actual = $frag->querySelectorAll($sel);
             self::assertSame(count($expected), $actual->length, $sel);
             foreach ($expected as $i => $node) {
-                self::assertSame($node, $actual->item($i), $sel);
+                self::assertSame($node, $actual->item($i)?->element(), $sel);
             }
-            self::assertSame($frag->fragment()->querySelector($sel), $frag->querySelector($sel), $sel);
+            self::assertSame($frag->fragment()->querySelector($sel), $frag->querySelector($sel)?->element(), $sel);
         }
     }
 }

@@ -64,6 +64,25 @@ HTML;
             'not pseudo' => 'li.item:not(.disabled)',
             'is forgiving' => ':is(.hero, .nonexistent, li.active)',
             'where forgiving' => ':where(.hdr, .title)',
+            'is nested where' => ':is(.hero, :where(.title, li.active))',
+            'is overlapping preorder' => ':is(.item, .active)',
+            'is hyphen attr forgiving' => ':is(.hero, p[lang|="en"])',
+            'is only hyphen attr' => ':is(p[lang|="en"])',
+            'is descendant' => 'section.card :is(h2.title, li.active)',
+            'is child' => 'main > :is(.hdr, section.card)',
+            'is mixed complex and simple' => ':is(main > .hdr, .title)',
+            'is anchored tag conflict' => 'p:is(P.body, div.muted)',
+            'is anchored html upper' => 'a:is(A)',
+            'is svg case mismatch' => 'linearGradient:is(lineargradient)',
+            'is crlf multiline multibranch' => "header.hdr,\r\nmain > :is(.card, .shared-link)",
+            'is forgiving unknown pseudo' => ':is(.hero, .title:unknown-pseudo)',
+            'is forgiving leading combinator' => ':is(.hero, > .title)',
+            'is forgiving consecutive combinator' => ':is(.hero, div > > .title)',
+            'is forgiving trailing comma' => ':is(.hero,)',
+            'is empty throws' => ':is()',
+            'where empty throws' => ':where()',
+            'anchored is empty throws' => 'div:is()',
+            'pseudo-element double colon throws' => '.title::before',
             'attr hyphen' => 'p[lang|="en"]',
             'attr exact' => 'p[data-role="Summary"]',
             'attr case-insensitive' => 'p[data-role="summary" i]',
@@ -136,12 +155,12 @@ HTML;
 
         self::assertSame(count($expectedAll), $actualAll->length, 'Count mismatch for selector: ' . $selector);
         foreach ($expectedAll as $i => $expectedNode) {
-            self::assertSame($expectedNode, $actualAll->item($i), "Element mismatch at index $i for selector: $selector");
+            self::assertSame($expectedNode, $actualAll->item($i)?->element(), "Element mismatch at index $i for selector: $selector");
         }
 
         self::assertSame(
             $native->querySelector($selector),
-            $indexed->querySelector($selector),
+            $indexed->querySelector($selector)?->element(),
             'querySelector mismatch for selector: ' . $selector,
         );
     }

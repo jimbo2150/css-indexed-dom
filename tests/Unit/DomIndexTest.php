@@ -249,10 +249,10 @@ final class DomIndexTest extends TestCase
         self::assertCount(1, $index->getTagBucket('mi'));
         self::assertCount(0, $index->getTagBucket('MI'));
 
-        // HTML-only tag NodeList cache normalizes case variants into one cached snapshot
-        self::assertSame($index->getTagNodeList('div'), $index->getTagNodeList('DIV'));
-        self::assertSame($index->getTagNodeList('div'), $index->getTagNodeList('Div'));
-        self::assertNotSame($index->getTagNodeList('a'), $index->getTagNodeList('A'));
+        // HTML-only tag values cache normalizes case variants into one cached array
+        self::assertSame($index->getTagValues('div'), $index->getTagValues('DIV'));
+        self::assertSame($index->getTagValues('div'), $index->getTagValues('Div'));
+        self::assertNotSame($index->getTagValues('a'), $index->getTagValues('A'));
 
         // Removing SVG <a> invalidates mergedTagCache cleanly
         $svgA = $doc->querySelector('svg a');
@@ -274,23 +274,21 @@ final class DomIndexTest extends TestCase
         self::assertNotNull($div);
 
         // Pre-cache empty ID + populated class/id snapshots in quirks mode
-        self::assertSame(0, $index->getIdNodeList('missing')->length);
-        self::assertSame(1, $index->getClassNodeList('foo')->length);
-        self::assertSame(1, $index->getIdNodeList('myid')->length);
+        self::assertCount(0, $index->getIdValues('missing'));
+        self::assertCount(1, $index->getClassValues('foo'));
+        self::assertCount(1, $index->getIdValues('myid'));
 
         $index->syncClassTokens($div, ['Foo'], []);
-        self::assertSame(0, $index->getClassNodeList('FOO')->length);
+        self::assertCount(0, $index->getClassValues('FOO'));
 
         $index->syncId($div, 'MyId', 'Missing');
-        self::assertSame(0, $index->getIdNodeList('MYID')->length);
-        self::assertSame(1, $index->getIdNodeList('MISSING')->length);
+        self::assertCount(0, $index->getIdValues('MYID'));
+        self::assertCount(1, $index->getIdValues('MISSING'));
 
         // Exceed MAX_LIST_CACHE_ENTRIES (128) FIFO eviction
-        $firstMissingList = $index->getClassNodeList('miss-0');
-        for ($i = 1; $i <= 130; $i++) {
-            $index->getClassNodeList('miss-' . $i);
+        for ($i = 0; $i <= 130; $i++) {
+            self::assertSame([], $index->getClassValues('miss-' . $i));
         }
-        self::assertNotSame($firstMissingList, $index->getClassNodeList('miss-0'));
     }
 
     public function testBuildUsesWhatwgAsciiWhitespaceOnlyForClassTokens(): void

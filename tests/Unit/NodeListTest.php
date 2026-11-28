@@ -6,6 +6,11 @@ namespace Jimbo2150\CssIndexedDom\Tests\Unit;
 
 use BadMethodCallException;
 use Dom\HTMLDocument;
+use Dom\XMLDocument;
+use InvalidArgumentException;
+use Jimbo2150\CssIndexedDom\IndexedElement;
+use Jimbo2150\CssIndexedDom\IndexedHtmlDocument;
+use Jimbo2150\CssIndexedDom\Internal\IndexedTreeEngine;
 use Jimbo2150\CssIndexedDom\NodeList;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
@@ -28,7 +33,7 @@ final class NodeListTest extends TestCase
 
     public function testPopulatedNodeListSupportsCountIterationItemAndArrayAccess(): void
     {
-        $doc = HTMLDocument::createFromString('<!DOCTYPE html><div id="a">1</div><span id="b">2</span>');
+        $doc = IndexedHtmlDocument::createFromString('<!DOCTYPE html><div id="a">1</div><span id="b">2</span>');
         $div = $doc->getElementById('a');
         $span = $doc->getElementById('b');
         self::assertNotNull($div);
@@ -56,39 +61,67 @@ final class NodeListTest extends TestCase
         self::assertSame([$div, $span], iterator_to_array($list));
     }
 
-    public function testFromNativeCollectsElementsIntoSnapshot(): void
+    public function testFromNativeCollectsElementsIntoSnapshotAndReusesLiveEngine(): void
     {
-        $doc = HTMLDocument::createFromString('<!DOCTYPE html><p class="x">1</p><p class="x">2</p>');
-        $native = $doc->querySelectorAll('.x');
+        $indexed = IndexedHtmlDocument::createFromString('<!DOCTYPE html><p class="x">1</p><p class="x">2</p>');
+        $native = $indexed->document()->querySelectorAll('.x');
 
         $list = NodeList::fromNative($native);
-
         self::assertSame(2, $list->length);
-        self::assertSame($native->item(0), $list->item(0));
-        self::assertSame($native->item(1), $list->item(1));
+        self::assertInstanceOf(IndexedElement::class, $list->item(0));
+        self::assertSame($indexed->querySelector('.x'), $list->item(0));
+        self::assertSame($native->item(0), $list->item(0)->element());
+        self::assertSame($native->item(1), $list->item(1)?->element());
+
+        $explicit = NodeList::fromNative($native, $indexed);
+        self::assertSame($indexed->querySelector('.x'), $explicit->item(0));
+    }
+
+    public function testFromNativeEdgeCasesEmptyXmlAndMixedDocuments(): void
+    {
+        $emptyDoc = HTMLDocument::createEmpty();
+        self::assertSame(0, NodeList::fromNative($emptyDoc->querySelectorAll('div'))->length);
+
+        $xml = XMLDocument::createFromString('<root><item/></root>');
+        $caughtXml = false;
+        try {
+            NodeList::fromNative($xml->querySelectorAll('item'));
+        } catch (InvalidArgumentException) {
+            $caughtXml = true;
+        }
+        self::assertTrue($caughtXml);
+
+        $doc1 = IndexedHtmlDocument::createFromString('<!DOCTYPE html><div>1</div>');
+        $doc2 = IndexedHtmlDocument::createFromString('<!DOCTYPE html><div>2</div>');
+        $this->expectException(InvalidArgumentException::class);
+        NodeList::fromNative($doc2->document()->querySelectorAll('div'), $doc1);
     }
 
     public function testFromQueryResultWrapsStaticQueryResultLazily(): void
     {
         $doc = HTMLDocument::createFromString('<!DOCTYPE html><p class="x">1</p><p class="x">2</p>');
+        $engine = new IndexedTreeEngine($doc, $doc, lazyIndex: true, registerRoot: false);
         $native = $doc->querySelectorAll('.x');
 
-        $list = NodeList::fromQueryResult($native);
+        $list = NodeList::fromQueryResult($native, $engine);
 
         self::assertSame(2, $list->length);
-        self::assertSame($native->item(0), $list->item(0));
-        self::assertSame($native->item(1), $list[1]);
+        self::assertSame($native->item(0), $list->item(0)?->element());
+        self::assertSame($native->item(1), $list[1]?->element());
         self::assertNull($list->item(2));
         self::assertNull($list->item(-1));
         self::assertCount(2, iterator_to_array($list));
-        self::assertSame([$native->item(0), $native->item(1)], $list->toArray());
-        // Subsequent item() after toArray() materialization still matches
-        self::assertSame($native->item(0), $list->item(0));
+        $arr = $list->toArray();
+        self::assertCount(2, $arr);
+        self::assertSame($native->item(0), $arr[0]->element());
+        self::assertSame($native->item(1), $arr[1]->element());
+        // Subsequent item() after toArray() materialization still returns identical wrapper
+        self::assertSame($arr[0], $list->item(0));
     }
 
     public function testOffsetSetThrowsBadMethodCallException(): void
     {
-        $doc = HTMLDocument::createEmpty();
+        $doc = IndexedHtmlDocument::createEmpty();
         $div = $doc->createElement('div');
         $list = new NodeList([$div]);
 
@@ -115,7 +148,7 @@ final class NodeListTest extends TestCase
 
     public function testNonIntArrayAccessOffsetsReturnFalseAndNullAndPublicConstructorHasOneParam(): void
     {
-        $doc = HTMLDocument::createFromString('<!DOCTYPE html><div id="a">1</div>');
+        $doc = IndexedHtmlDocument::createFromString('<!DOCTYPE html><div id="a">1</div>');
         $div = $doc->getElementById('a');
         self::assertNotNull($div);
         $list = new NodeList([$div]);
@@ -135,7 +168,7 @@ final class NodeListTest extends TestCase
 
     public function testOffsetUnsetThrowsBadMethodCallException(): void
     {
-        $doc = HTMLDocument::createEmpty();
+        $doc = IndexedHtmlDocument::createEmpty();
         $div = $doc->createElement('div');
         $list = new NodeList([$div]);
 

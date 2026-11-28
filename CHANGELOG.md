@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `ParentNode` interface (`$firstElementChild`, `$lastElementChild`, `$childElementCount`, `$children`, `querySelector()`, `querySelectorAll()`, `append()`, `prepend()`, `replaceChildren()`) implemented across `IndexedHtmlDocument`, `IndexedDocumentFragment`, and `IndexedElement`.
+- `IndexedElement` and `IndexedTokenList` facades over `Dom\Element` and `Dom\TokenList` with per-engine `WeakMap` identity, dynamic root-engine rebinding across fragment splicing and `adoptNode()`, automatic index synchronization for all property writes (`$className`, `$id`, `$innerHTML`, `$outerHTML`, `$textContent`, `$substitutedNodeValue`), `classList`, `insertAdjacentElement()`, `insertAdjacentHTML()`, `*AttributeNS()`, `*AttributeNode()`, `appendChild()`, `removeChild()`, and cross-tree element transfer sync.
+- `IndexedHtmlDocument::createElement()`, `createElementNS()`, `wrap()`, `$documentElement`, `$body`, `$head`, and `IndexedDocumentFragment::wrap()`.
+- Indexed `:is()` and `:where()` selector planning in `SelectorPlanner` (Tier 1 for pure-simple branches, Tier 2 for complex/anchored/tag-conflicting branches, raw token slicing via `CSSTokenizer::getPreprocessedSource()` preserving `a[lang|="en"]` inside forgiving lists, bounded at depth `8` and `64` branches).
+- Explicit documentation that pseudo-elements (`.btn::before`, `.btn:before`, etc.) do not exist in the DOM and are error cases throwing `DOMException` in native Lexbor.
+
+### Changed (**Breaking — v2.0.0**)
+- `querySelector()`, `getElementById()`, `NodeList`, and element-navigation properties now return `IndexedElement` instead of raw `Dom\Element` (use `$el->element()` when the underlying `Dom\Element` is needed).
+- `IndexedHtmlDocument` and `IndexedDocumentFragment` mutation methods (`append()`, `prepend()`, `replaceChildren()`, `appendChild()`, `insertBefore()`, `replaceChild()`, `removeChild()`) now operate on `$this` to match `Dom\ParentNode` / `Dom\Node`, replacing the v1.0 2-argument element helper methods on `IndexedHtmlDocument`/`IndexedDocumentFragment` (call `addClass()`, `setAttribute()`, `remove()`, etc. directly on `IndexedElement`).
+- `DomIndex` now caches packed `list<Element>` arrays (`getClassValues()`, `getTagValues()`, `getIdValues()`) rather than `NodeList` objects, eliminating cyclic references while preserving lazy `NodeList` wrapping.
+
 ## [1.0.0] - 2026-11-27
 
 ### Added
