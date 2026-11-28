@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `IndexedHtmlDocument` and `IndexedDocumentFragment` mutation methods (`append()`, `prepend()`, `replaceChildren()`, `appendChild()`, `insertBefore()`, `replaceChild()`, `removeChild()`) now operate on `$this` to match `Dom\ParentNode` / `Dom\Node`, replacing the v1.0 2-argument element helper methods on `IndexedHtmlDocument`/`IndexedDocumentFragment` (call `addClass()`, `setAttribute()`, `remove()`, etc. directly on `IndexedElement`).
 - `DomIndex` now caches packed `list<Element>` arrays (`getClassValues()`, `getTagValues()`, `getIdValues()`) rather than `NodeList` objects, eliminating cyclic references while preserving lazy `NodeList` wrapping.
 
+## [2.0.1] - 2026-11-28
+
+### Fixed
+- Replaced the PHP 8.5-only `Dom\Element::insertAdjacentHTML()` call in `IndexedTreeEngine::insertAdjacentHTML()` with a PHP 8.4+ compatible fragment-parsing implementation preserving WHATWG/Lexbor context parsing (`<table>`, `<svg>`, `<textarea>`, `<template>`, `<html>`) and `DOMException(NO_MODIFICATION_ALLOWED_ERR)` parity.
+- Pinned `phpVersion: 80400` in `phpstan.neon.dist` so static analysis enforces PHP 8.4 compatibility even when run on PHP 8.5.
+
 ## [1.0.0] - 2026-11-27
 
 ### Added
@@ -29,5 +35,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Gap-spaced Euler-tour `(enter, exit)` index (`DomIndex`) using odd prime strides, supporting $O(1)$ scoped descendant queries, $O(1)$ `getElementById()`/`#id` lookups, namespace-aware HTML/SVG/MathML tag indexing, quirks-mode case folding, and $O(\text{subtree})$ incremental re-indexing for class, attribute, removal, insertion, replacement, move, and `innerHTML` mutations (including external `IndexedDocumentFragment` parent invalidation).
 - Comprehensive unit, integration, and differential Lexbor parity test suite (124 tests / 1,004 assertions), PHPStan level `max` config (`src`, `tests`, `benchmarks`), PER-CS2.0 code-style config, GitHub Actions CI (`8.4` lowest/highest and `8.5`), `.gitattributes` `export-ignore` rules, security boundary docs, and 6-size CLI benchmark suite (`300`–`4,700` elements).
 
-[Unreleased]: https://github.com/jimbo2150/css-indexed-dom/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/jimbo2150/css-indexed-dom/compare/v2.0.1...HEAD
+[2.0.1]: https://github.com/jimbo2150/css-indexed-dom/compare/v2.0.0...v2.0.1
 [1.0.0]: https://github.com/jimbo2150/css-indexed-dom/releases/tag/v1.0.0
