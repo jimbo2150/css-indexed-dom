@@ -15,7 +15,7 @@ namespace Jimbo2150\CssIndexedDom\Internal;
  */
 final class ClassTokenParser
 {
-    private const string OTHER_ASCII_WHITESPACE = "\t\n\f\r";
+    private const string ALL_ASCII_WHITESPACE = " \t\n\f\r";
 
     /**
      * @return list<string>
@@ -26,20 +26,22 @@ final class ClassTokenParser
             return [];
         }
 
-        // Fast path: most class attributes only use spaces (no \t, \n, \f, \r).
-        if (strpbrk($className, self::OTHER_ASCII_WHITESPACE) !== false) {
-            $className = strtr($className, self::OTHER_ASCII_WHITESPACE, '    ');
-        }
-
-        if (!str_contains($className, ' ')) {
+        if (strpbrk($className, self::ALL_ASCII_WHITESPACE) === false) {
             return [$className];
         }
 
         $tokens = [];
-        foreach (explode(' ', $className) as $part) {
-            if ($part !== '') {
-                $tokens[] = $part;
+        $len = strlen($className);
+        $pos = strspn($className, self::ALL_ASCII_WHITESPACE);
+
+        while ($pos < $len) {
+            $tokLen = strcspn($className, self::ALL_ASCII_WHITESPACE, $pos);
+            $tokens[] = substr($className, $pos, $tokLen);
+            $pos += $tokLen;
+            if ($pos >= $len) {
+                break;
             }
+            $pos += strspn($className, self::ALL_ASCII_WHITESPACE, $pos);
         }
 
         return $tokens;

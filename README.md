@@ -141,7 +141,7 @@ $doc->invalidate(); // Frees index; next indexed query rebuilds lazily
 | Tier | Description | Examples | Execution Strategy |
 | :--- | :--- | :--- | :--- |
 | **Tier 1 (`PURE_INDEX`)** | Compound selector or `:is()` / `:where()` branches with only tag, `.class`, and/or `#id` | `.card`, `div.card.active`, `#hero`, `.bg-red-500\/50`, `:is(.a, .b)`, `:where(.a, p)` | Pure `DomIndex` bucket lookup + C-level `array_intersect_key()` (union + preorder sort for lists). Zero DOM scan. |
-| **Tier 2 (`HYBRID_SUBJECT`)** | Complex, attributed, pseudo, or anchored/complex `:is()` / `:where()` whose subjects have a tag, `.class`, or `#id` | `main > section.card:has(img)`, `article.card :is(h2.title, span.badge)`, `li.item:not(.disabled)` | Intersect subject buckets in $O(1)$, then verify small candidate sets ($\le \max(4, 2\%)$) via `$el->matches()`. |
+| **Tier 2 (`HYBRID_SUBJECT`)** | Complex, attributed, pseudo, or anchored/complex `:is()` / `:where()` whose subjects have a tag, `.class`, or `#id` | `main > section.card:has(img)`, `article.card :is(h2.title, span.badge)`, `li.item:not(.disabled)` | Intersect subject buckets in $O(1)$, then verify small candidate sets ($\le \min(256, \max(4, 2\%))$) via `$el->matches()`. |
 | **Tier 3 (`NATIVE_FALLBACK`)** | Unindexable subjects, namespaces, `:scope`, invalid syntax, or **error cases (pseudo-elements)** | `*[data-x]`, `:is(.a, [data-x])`, `svg\|rect`, `.123`, `.btn::before` *(throws `DOMException`)*, `.btn:before` *(throws `DOMException`)* | Direct delegation to native `querySelectorAll()` / `querySelector()`. Pseudo-elements do not exist in the DOM and throw `DOMException` in native Lexbor; Tier 3 preserves exact exception parity. |
 
 ## API Overview
@@ -196,8 +196,9 @@ Run locally via `composer bench`, inspect all 50 queries with `php benchmarks/be
 
 ## Security Boundaries
 
-- **`createFromFile($path)`:** Delegates to PHP's `Dom\HTMLDocument::createFromFile()`, which honors enabled PHP stream wrappers (`http://`, `php://`, etc.). Never pass untrusted user input directly as `$path`.
-- **No HTML Sanitization:** `createFromString()`, `createFragment()`, `innerHTML` / `outerHTML`, `insertAdjacentHTML()`, and `saveHtml()` preserve HTML5 input verbatim without XSS filtering. Sanitize untrusted markup at your application boundary.
+- **`createFromFile($path)`:** Delegates to PHP's `Dom\HTMLDocument::createFromFile()`, which honors enabled PHP stream wrappers (`http://`, `php://`, `phar://`, local file paths, etc.). Never pass untrusted user input directly as `$path`.
+- **No HTML Sanitization & `$contextTag`:** `createFromString()`, `createFragment()`, `innerHTML` / `outerHTML`, `insertAdjacentHTML()`, and `saveHtml()` preserve HTML5 input verbatim without XSS filtering. Sanitize untrusted markup at your application boundary, and restrict `$contextTag` in `createFragment()` / `IndexedDocumentFragment::createFromString()` to a fixed allowlist (e.g. `div`, `tbody`).
+- **Untrusted HTML & CSS Selectors:** Selectors exceeding 4,096 bytes bypass `SelectorPlanner` and run directly on native Lexbor (`ext-dom`); rate-limit and bound untrusted selector strings. For untrusted HTML with high-cardinality class tokens, consider `lazyIndex: true` when queries are conditional, and note that direct mutations to raw `Dom\Attr` / `NamedNodeMap` objects require calling `$doc->invalidate()`.
 
 ## Documentation & Development
 

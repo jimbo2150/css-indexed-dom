@@ -177,6 +177,7 @@ final class SelectorPlannerTest extends TestCase
         self::assertTrue($this->planner->plan(', .a')->nativeFallback);
         self::assertTrue($this->planner->plan('.a,')->nativeFallback);
         self::assertTrue($this->planner->plan('> .a')->nativeFallback);
+        self::assertTrue($this->planner->plan("\xEF\xBB\xBF.card")->nativeFallback);
     }
 
     public function testIsAndWhereExpandSimpleNestedComplexAnchoredAndChainedSelectors(): void
@@ -385,6 +386,12 @@ final class SelectorPlannerTest extends TestCase
             self::assertFalse($b->isPureSimple);
             self::assertSame('div', $b->tag);
         }
+
+        // Cumulative comma list exceeding 64 total expanded branches falls back to Tier 3
+        $thirtyThree = ':is(' . implode(', ', array_map(static fn(int $n): string => '.m' . $n, range(1, 33))) . ')';
+        $thirtyTwo = ':is(' . implode(', ', array_map(static fn(int $n): string => '.n' . $n, range(1, 32))) . ')';
+        self::assertFalse($this->planner->plan($thirtyTwo . ', ' . $thirtyTwo)->nativeFallback);
+        self::assertTrue($this->planner->plan($thirtyThree . ', ' . $thirtyTwo)->nativeFallback);
     }
 
     public function testMultiBranchCommaListPreservesEachBranch(): void

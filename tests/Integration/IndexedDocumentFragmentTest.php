@@ -229,4 +229,51 @@ final class IndexedDocumentFragmentTest extends TestCase
         $this->expectException(DOMException::class);
         IndexedDocumentFragment::createFromString('', contextTag: '123-invalid');
     }
+
+    public function testFragmentRootMutationsAndNavigationProperties(): void
+    {
+        $doc = IndexedHtmlDocument::createEmpty();
+        $rawFrag = $doc->document()->createDocumentFragment();
+        $seed = $doc->document()->createElement('div');
+        $seed->className = 'r';
+        $seed->textContent = '2';
+        $rawFrag->append($seed);
+
+        $frag = IndexedDocumentFragment::fromFragment($rawFrag);
+        self::assertSame($seed, $frag->firstElementChild?->element());
+        self::assertSame($seed, $frag->lastElementChild?->element());
+
+        $p1 = $doc->createElement('div');
+        $p1->className = 'r';
+        $p1->textContent = '1';
+        $frag->prepend($p1);
+
+        $p3 = $doc->createElement('div');
+        $p3->className = 'r';
+        $p3->textContent = '3';
+        $frag->appendChild($p3);
+
+        $p1b = $doc->createElement('div');
+        $p1b->className = 'r';
+        $p1b->textContent = '1b';
+        $frag->insertBefore($p1b, $seed);
+
+        $rep = $doc->createElement('div');
+        $rep->className = 'r';
+        $rep->textContent = '2r';
+        $frag->replaceChild($rep, $seed);
+        $frag->removeChild($p1b);
+
+        self::assertSame(['1', '2r', '3'], array_map(static fn($e): string => $e->textContent ?? '', $frag->querySelectorAll('.r')->toArray()));
+        self::assertSame(1, $frag->indexStats()->rebuildCount);
+
+        $fresh = $doc->createElement('span');
+        $fresh->className = 'fresh';
+        $frag->replaceChildren($fresh);
+        self::assertSame(0, $frag->querySelectorAll('.r')->length);
+        self::assertSame(1, $frag->querySelectorAll('.fresh')->length);
+
+        $frag->replaceChildren();
+        self::assertSame(0, $frag->querySelectorAll('*')->length);
+    }
 }

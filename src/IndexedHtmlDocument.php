@@ -93,8 +93,8 @@ final class IndexedHtmlDocument implements ParentNode
     /**
      * Loads and parses an HTML5 document from `$path` via `Dom\HTMLDocument::createFromFile()`.
      *
-     * Note: PHP stream wrappers (`http://`, `php://`, etc.) are honored by `Dom\HTMLDocument::createFromFile()`.
-     * Never pass untrusted user input directly as `$path`. HTML is parsed verbatim without sanitization.
+     * Note: PHP stream wrappers (`http://`, `php://`, `phar://`, local file paths, etc.) are honored by
+     * `Dom\HTMLDocument::createFromFile()`. Never pass untrusted user input directly as `$path`. HTML is parsed verbatim without sanitization.
      */
     public static function createFromFile(
         string $path,
@@ -135,6 +135,10 @@ final class IndexedHtmlDocument implements ParentNode
         return $this->engine->assertOwnedAndWrap($element, 'Element');
     }
 
+    /**
+     * Parses HTML markup in the context of `$contextTag` verbatim (no sanitization is applied).
+     * Never pass untrusted `$contextTag` values (restrict to a fixed allowlist such as `div` or `tbody`).
+     */
     public function createFragment(
         ?string $html = null,
         string $contextTag = 'div',

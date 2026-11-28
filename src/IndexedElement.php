@@ -13,6 +13,8 @@ use Dom\HTMLDocument;
 use Dom\NamedNodeMap;
 use Dom\Node;
 use Dom\NodeList as NativeNodeList;
+use Error;
+use InvalidArgumentException;
 use Jimbo2150\CssIndexedDom\Internal\IndexedTreeEngine;
 
 /**
@@ -55,6 +57,9 @@ final class IndexedElement implements ParentNode
         get => new IndexedTokenList($this);
     }
 
+    /**
+     * Parses and replaces inner HTML markup verbatim (no sanitization is applied).
+     */
     public string $innerHTML {
         get => $this->element->innerHTML;
         set {
@@ -62,6 +67,9 @@ final class IndexedElement implements ParentNode
         }
     }
 
+    /**
+     * Parses and replaces outer HTML markup verbatim (no sanitization is applied).
+     */
     public string $outerHTML {
         get => $this->element->outerHTML;
         set {
@@ -283,6 +291,9 @@ final class IndexedElement implements ParentNode
         return $this->activeEngine()->insertAdjacentElement($this->element, $where, $element);
     }
 
+    /**
+     * Parses and inserts HTML markup verbatim (no sanitization is applied).
+     */
     public function insertAdjacentHTML(AdjacentPosition $where, string $string): void
     {
         $this->activeEngine()->insertAdjacentHTML($this->element, $where, $string);
@@ -351,6 +362,26 @@ final class IndexedElement implements ParentNode
     public function removeAttributeNode(Attr $attr): Attr
     {
         return $this->activeEngine()->removeAttributeNode($this->element, $attr);
+    }
+
+    public function rename(?string $namespaceURI, string $qualifiedName): void
+    {
+        $this->activeEngine()->renameElement($this->element, $namespaceURI, $qualifiedName);
+    }
+
+    public function setIdAttribute(string $qualifiedName, bool $isId): void
+    {
+        $this->activeEngine()->setIdAttribute($this->element, $qualifiedName, $isId);
+    }
+
+    public function setIdAttributeNS(?string $namespace, string $qualifiedName, bool $isId): void
+    {
+        $this->activeEngine()->setIdAttributeNS($this->element, $namespace, $qualifiedName, $isId);
+    }
+
+    public function setIdAttributeNode(Attr $attr, bool $isId): void
+    {
+        $this->activeEngine()->setIdAttributeNode($this->element, $attr, $isId);
     }
 
     public function getAttribute(string $qualifiedName): ?string
@@ -455,7 +486,7 @@ final class IndexedElement implements ParentNode
 
     public function __set(string $name, mixed $value): void
     {
-        $this->element->{$name} = $value;
+        throw new Error(sprintf('Cannot write unknown or read-only property %s::$%s.', self::class, $name));
     }
 
     public function __isset(string $name): bool
@@ -492,7 +523,7 @@ final class IndexedElement implements ParentNode
         }
 
         $root = $this->element->getRootNode();
-        if ($root === $this->engine->root) {
+        if ($root === $this->engine->root && $this->element->ownerDocument === $this->engine->document) {
             return $this->engine;
         }
 
@@ -501,6 +532,16 @@ final class IndexedElement implements ParentNode
             if ($resolved !== null) {
                 return $this->engine = $resolved;
             }
+        }
+
+        $ownerDoc = $this->element->ownerDocument;
+        if ($ownerDoc !== $this->engine->document) {
+            if (!$ownerDoc instanceof HTMLDocument) {
+                throw new InvalidArgumentException('Element is no longer owned by a Dom\\HTMLDocument.');
+            }
+
+            return $this->engine = IndexedTreeEngine::forRoot($ownerDoc)
+                ?? new IndexedTreeEngine($ownerDoc, $ownerDoc, lazyIndex: true, registerRoot: false);
         }
 
         return $this->engine;

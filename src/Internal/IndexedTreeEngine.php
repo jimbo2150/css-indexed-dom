@@ -28,9 +28,10 @@ final class IndexedTreeEngine
 {
     private const float TIER2_FALLBACK_RATIO = 0.02;
     private const int TIER2_FALLBACK_MAX_FLOOR = 4;
+    private const int TIER2_FALLBACK_MAX_CEILING = 256;
     private const int TIER2_QUERY_SELECTOR_MATCH_BUDGET = 32;
 
-    /** @var ?WeakMap<HTMLDocument|DocumentFragment, WeakReference<self>> */
+    /** @var ?WeakMap<HTMLDocument|DocumentFragment, list<WeakReference<self>>> */
     private static ?WeakMap $enginesByRoot = null;
 
     private ?DomIndex $index = null;
@@ -38,6 +39,7 @@ final class IndexedTreeEngine
     private readonly Element $syntaxProbeElement;
     private readonly SelectorPlanner $planner;
     private int $rebuildCount = 0;
+    private bool $hasCustomIdAttributes = false;
 
     /** @var WeakMap<Element, WeakReference<IndexedElement>> */
     private WeakMap $elementWrappers;
@@ -60,7 +62,16 @@ final class IndexedTreeEngine
 
         if ($registerRoot) {
             self::$enginesByRoot ??= new WeakMap();
-            self::$enginesByRoot[$this->root] = WeakReference::create($this);
+            $live = [];
+            if (isset(self::$enginesByRoot[$this->root])) {
+                foreach (self::$enginesByRoot[$this->root] as $ref) {
+                    if ($ref->get() !== null) {
+                        $live[] = $ref;
+                    }
+                }
+            }
+            $live[] = WeakReference::create($this);
+            self::$enginesByRoot[$this->root] = $live;
         }
 
         if (!$lazyIndex) {
@@ -68,13 +79,42 @@ final class IndexedTreeEngine
         }
     }
 
-    public static function forRoot(HTMLDocument|DocumentFragment $root): ?self
+    /**
+     * @return list<self>
+     */
+    public static function allForRoot(HTMLDocument|DocumentFragment $root): array
     {
         if (self::$enginesByRoot === null || !isset(self::$enginesByRoot[$root])) {
-            return null;
+            return [];
         }
 
-        return self::$enginesByRoot[$root]->get();
+        $engines = [];
+        $liveRefs = [];
+        $pruned = false;
+        foreach (self::$enginesByRoot[$root] as $ref) {
+            $engine = $ref->get();
+            if ($engine !== null) {
+                $engines[] = $engine;
+                $liveRefs[] = $ref;
+            } else {
+                $pruned = true;
+            }
+        }
+
+        if ($pruned) {
+            if ($liveRefs === []) {
+                unset(self::$enginesByRoot[$root]);
+            } else {
+                self::$enginesByRoot[$root] = $liveRefs;
+            }
+        }
+
+        return $engines;
+    }
+
+    public static function forRoot(HTMLDocument|DocumentFragment $root): ?self
+    {
+        return self::allForRoot($root)[0] ?? null;
     }
 
     public function wrapElement(Element $element): IndexedElement
@@ -178,11 +218,18 @@ final class IndexedTreeEngine
 
         $isMultiBranch = count($plan->branches) > 1;
         $merged = [];
-        $fallbackLimit = max(
-            self::TIER2_FALLBACK_MAX_FLOOR,
-            (int) ($index->elementCount() * self::TIER2_FALLBACK_RATIO),
+        $fallbackLimit = min(
+            self::TIER2_FALLBACK_MAX_CEILING,
+            max(
+                self::TIER2_FALLBACK_MAX_FLOOR,
+                (int) ($index->elementCount() * self::TIER2_FALLBACK_RATIO),
+            ),
         );
         $totalTier2Candidates = 0;
+        /** @var array<string, true> $probedSelectors */
+        $probedSelectors = [];
+        /** @var array<string, array<int, true>> $testedBySelector */
+        $testedBySelector = [];
 
         foreach ($plan->branches as $branch) {
             if ($scopeEl === null && !$isMultiBranch && $branch->isPureSimple) {
@@ -214,15 +261,33 @@ final class IndexedTreeEngine
             }
 
             if ($candidateCount === 0) {
-                $this->syntaxProbeElement->matches($branch->matchSelector);
+                if (!isset($probedSelectors[$branch->matchSelector])) {
+                    $this->syntaxProbeElement->matches($branch->matchSelector);
+                    $probedSelectors[$branch->matchSelector] = true;
+                }
                 continue;
             }
 
             $matched = [];
+            $calledMatches = false;
             foreach ($candidates as $order => $element) {
-                if ($element->matches($branch->matchSelector)) {
+                if ($isMultiBranch) {
+                    if (isset($testedBySelector[$branch->matchSelector][$order])) {
+                        continue;
+                    }
+                    $testedBySelector[$branch->matchSelector][$order] = true;
+                }
+                $calledMatches = true;
+                $isMatch = $element->matches($branch->matchSelector);
+                $probedSelectors[$branch->matchSelector] = true;
+                if ($isMatch) {
                     $matched[$order] = $element;
                 }
+            }
+
+            if (!$calledMatches && !isset($probedSelectors[$branch->matchSelector])) {
+                $this->syntaxProbeElement->matches($branch->matchSelector);
+                $probedSelectors[$branch->matchSelector] = true;
             }
 
             if (!$isMultiBranch) {
@@ -246,7 +311,7 @@ final class IndexedTreeEngine
             return null;
         }
 
-        if ($this->index === null) {
+        if ($this->index === null || $this->hasCustomIdAttributes) {
             $native = $this->document->getElementById($elementId);
 
             return $native !== null ? $this->wrapElement($native) : null;
@@ -288,6 +353,7 @@ final class IndexedTreeEngine
             $this->root instanceof HTMLDocument
             && $scopeEl === null
             && !$this->quirksMode
+            && !$this->hasCustomIdAttributes
             && !$plan->nativeFallback
             && count($plan->branches) === 1
         ) {
@@ -332,6 +398,8 @@ final class IndexedTreeEngine
         $bestOrder = null;
         $bestElement = null;
         $missCount = 0;
+        /** @var array<string, true> $probedSelectors */
+        $probedSelectors = [];
 
         foreach ($plan->branches as $branch) {
             $candidates = $this->resolveSubjectCandidates($index, $branch, $bounds);
@@ -366,8 +434,9 @@ final class IndexedTreeEngine
                 }
             }
 
-            if (!$calledMatches) {
+            if (!$calledMatches && !isset($probedSelectors[$branch->matchSelector])) {
                 $this->syntaxProbeElement->matches($branch->matchSelector);
+                $probedSelectors[$branch->matchSelector] = true;
             }
         }
 
@@ -564,6 +633,41 @@ final class IndexedTreeEngine
         }
 
         return $result;
+    }
+
+    public function renameElement(Element $element, ?string $namespaceURI, string $qualifiedName): void
+    {
+        $this->assertOwnedNode($element, 'Target element');
+        $track = $this->index !== null && $this->index->isIndexed($element);
+        $oldNamespace = $track ? $element->namespaceURI : null;
+        $oldLocalName = $track ? $element->localName : '';
+
+        $element->rename($namespaceURI, $qualifiedName);
+
+        if ($track) {
+            $this->index->syncTag($element, $oldNamespace, $oldLocalName);
+        }
+    }
+
+    public function setIdAttribute(Element $element, string $qualifiedName, bool $isId): void
+    {
+        $this->assertOwnedNode($element, 'Target element');
+        $element->setIdAttribute($qualifiedName, $isId);
+        $this->hasCustomIdAttributes = true;
+    }
+
+    public function setIdAttributeNS(Element $element, ?string $namespace, string $qualifiedName, bool $isId): void
+    {
+        $this->assertOwnedNode($element, 'Target element');
+        $element->setIdAttributeNS($namespace, $qualifiedName, $isId);
+        $this->hasCustomIdAttributes = true;
+    }
+
+    public function setIdAttributeNode(Element $element, Attr $attr, bool $isId): void
+    {
+        $this->assertOwnedNode($element, 'Target element');
+        $element->setIdAttributeNode($attr, $isId);
+        $this->hasCustomIdAttributes = true;
     }
 
     public function remove(Element $element): void
@@ -795,6 +899,10 @@ final class IndexedTreeEngine
 
         $result = $parentNode->removeChild($nativeChild);
 
+        foreach ($invalidatedFragments as $fragment) {
+            $fragment->invalidate();
+        }
+
         if ($result instanceof Element) {
             $this->removeSubtreeIfIndexed($result);
 
@@ -923,6 +1031,9 @@ final class IndexedTreeEngine
         $isSiblingPosition = $where === AdjacentPosition::BeforeBegin || $where === AdjacentPosition::AfterEnd;
         if ($isSiblingPosition && $element->parentNode === null) {
             return null;
+        }
+        if ($isSiblingPosition && $nativeInserted === $element) {
+            return $this->wrapElement($element);
         }
 
         $parentNode = $isSiblingPosition
@@ -1091,9 +1202,12 @@ final class IndexedTreeEngine
      */
     private function probeAllTier2Branches(array $branches): void
     {
+        /** @var array<string, true> $probed */
+        $probed = [];
         foreach ($branches as $branch) {
-            if (!$branch->isPureSimple) {
+            if (!$branch->isPureSimple && !isset($probed[$branch->matchSelector])) {
                 $this->syntaxProbeElement->matches($branch->matchSelector);
+                $probed[$branch->matchSelector] = true;
             }
         }
     }
@@ -1348,9 +1462,10 @@ final class IndexedTreeEngine
         $crossMoved = [];
         foreach ($nativeNodes as $node) {
             if ($node instanceof DocumentFragment) {
-                $srcEngine = self::forRoot($node);
-                if ($srcEngine !== null && $srcEngine !== $this) {
-                    $emptiedEngines[] = $srcEngine;
+                foreach (self::allForRoot($node) as $srcEngine) {
+                    if ($srcEngine !== $this) {
+                        $emptiedEngines[] = $srcEngine;
+                    }
                 }
                 continue;
             }
@@ -1358,9 +1473,10 @@ final class IndexedTreeEngine
             if ($node instanceof Element) {
                 $oldRoot = $node->getRootNode();
                 if ($oldRoot !== $this->root && ($oldRoot instanceof HTMLDocument || $oldRoot instanceof DocumentFragment)) {
-                    $srcEngine = self::forRoot($oldRoot);
-                    if ($srcEngine !== null) {
-                        $crossMoved[] = [$srcEngine, $node];
+                    foreach (self::allForRoot($oldRoot) as $srcEngine) {
+                        if ($srcEngine !== $this) {
+                            $crossMoved[] = [$srcEngine, $node];
+                        }
                     }
                 }
             }

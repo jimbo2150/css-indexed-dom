@@ -59,6 +59,7 @@ final class IndexedDocumentFragment implements ParentNode
 
     /**
      * Parses HTML markup in the context of `$contextTag` verbatim (no sanitization is applied).
+     * Never pass untrusted `$contextTag` values (restrict to a fixed allowlist such as `div` or `tbody`).
      */
     public static function createFromString(
         string $html,

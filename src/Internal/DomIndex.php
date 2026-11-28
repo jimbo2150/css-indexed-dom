@@ -19,7 +19,6 @@ use Dom\HTMLDocument;
 final class DomIndex
 {
     private const string HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
-    private const string OTHER_ASCII_WHITESPACE = "\t\n\f\r";
     private const string ALL_ASCII_WHITESPACE = " \t\n\f\r";
     private const int APPEND_STEP_CAP = 65_537;
     private const int MAX_LIST_CACHE_ENTRIES = 128;
@@ -121,14 +120,18 @@ final class DomIndex
                         $classKey = $quirks ? strtolower($className) : $className;
                         $this->byClass[$classKey][$enter] = $current;
                     } else {
-                        if (strpbrk($className, self::OTHER_ASCII_WHITESPACE) !== false) {
-                            $className = strtr($className, self::OTHER_ASCII_WHITESPACE, '    ');
-                        }
-                        foreach (explode(' ', $className) as $token) {
-                            if ($token !== '') {
-                                $classKey = $quirks ? strtolower($token) : $token;
-                                $this->byClass[$classKey][$enter] = $current;
+                        $len = strlen($className);
+                        $pos = strspn($className, self::ALL_ASCII_WHITESPACE);
+                        while ($pos < $len) {
+                            $tokLen = strcspn($className, self::ALL_ASCII_WHITESPACE, $pos);
+                            $token = substr($className, $pos, $tokLen);
+                            $classKey = $quirks ? strtolower($token) : $token;
+                            $this->byClass[$classKey][$enter] = $current;
+                            $pos += $tokLen;
+                            if ($pos >= $len) {
+                                break;
                             }
+                            $pos += strspn($className, self::ALL_ASCII_WHITESPACE, $pos);
                         }
                     }
                 }
@@ -181,6 +184,11 @@ final class DomIndex
     public function idCount(): int
     {
         return count($this->byId);
+    }
+
+    public function singleBucketCacheSize(): int
+    {
+        return count($this->singleBucketValuesCache);
     }
 
     public function isIndexed(Element $element): bool
@@ -438,6 +446,59 @@ final class DomIndex
             unset($this->singleBucketValuesCache['i:' . $newKey]);
             $this->insertIntoBucket($this->byId, $this->unsortedIdBuckets, $newKey, $order, $element);
         }
+    }
+
+    public function syncTag(Element $element, ?string $oldNamespace, string $oldLocalName): void
+    {
+        $order = $this->preorder[spl_object_id($element)] ?? null;
+        if ($order === null) {
+            return;
+        }
+
+        $newNamespace = $element->namespaceURI;
+        $newLocalName = $element->localName;
+        if (
+            $oldNamespace === $newNamespace
+            && ($oldNamespace === self::HTML_NAMESPACE
+                ? strtolower($oldLocalName) === strtolower($newLocalName)
+                : $oldLocalName === $newLocalName)
+        ) {
+            return;
+        }
+
+        if ($oldNamespace === self::HTML_NAMESPACE) {
+            $oldKey = strtolower($oldLocalName);
+            unset($this->htmlByTag[$oldKey][$order]);
+            if (($this->htmlByTag[$oldKey] ?? []) === []) {
+                unset($this->htmlByTag[$oldKey], $this->unsortedHtmlTagBuckets[$oldKey]);
+            }
+        } else {
+            unset($this->foreignByTag[$oldLocalName][$order]);
+            if (($this->foreignByTag[$oldLocalName] ?? []) === []) {
+                unset($this->foreignByTag[$oldLocalName], $this->unsortedForeignTagBuckets[$oldLocalName]);
+            }
+        }
+
+        if ($newNamespace === self::HTML_NAMESPACE) {
+            $this->insertIntoBucket(
+                $this->htmlByTag,
+                $this->unsortedHtmlTagBuckets,
+                strtolower($newLocalName),
+                $order,
+                $element,
+            );
+        } else {
+            $this->insertIntoBucket(
+                $this->foreignByTag,
+                $this->unsortedForeignTagBuckets,
+                $newLocalName,
+                $order,
+                $element,
+            );
+        }
+
+        $this->singleBucketValuesCache = [];
+        $this->mergedTagCache = [];
     }
 
     public function removeSubtree(Element $root): void

@@ -8,6 +8,7 @@ use BadMethodCallException;
 use Dom\HTMLDocument;
 use Dom\XMLDocument;
 use InvalidArgumentException;
+use Jimbo2150\CssIndexedDom\IndexedDocumentFragment;
 use Jimbo2150\CssIndexedDom\IndexedElement;
 use Jimbo2150\CssIndexedDom\IndexedHtmlDocument;
 use Jimbo2150\CssIndexedDom\Internal\IndexedTreeEngine;
@@ -93,8 +94,51 @@ final class NodeListTest extends TestCase
 
         $doc1 = IndexedHtmlDocument::createFromString('<!DOCTYPE html><div>1</div>');
         $doc2 = IndexedHtmlDocument::createFromString('<!DOCTYPE html><div>2</div>');
+        $caughtExplicitMismatch = false;
+        try {
+            NodeList::fromNative($doc2->document()->querySelectorAll('div'), $doc1);
+        } catch (InvalidArgumentException) {
+            $caughtExplicitMismatch = true;
+        }
+        self::assertTrue($caughtExplicitMismatch);
+
+        // Fragment root engine reuse and explicit fragment $owner
+        $frag = IndexedDocumentFragment::createFromString('<p class="fp">1</p>', $doc1->document());
+        $fromFragRoot = NodeList::fromNative($frag->fragment()->querySelectorAll('.fp'));
+        self::assertSame($frag->querySelector('.fp'), $fromFragRoot->item(0));
+        $fromExplicitFrag = NodeList::fromNative($frag->fragment()->querySelectorAll('.fp'), $frag);
+        self::assertSame($frag->querySelector('.fp'), $fromExplicitFrag->item(0));
+
+        // Detached element falls back to IndexedTreeEngine::forRoot($ownerDoc)
+        $detached = $doc1->document()->createElement('span');
+        $detachedHost = $doc1->document()->createElement('div');
+        $detachedHost->append($detached);
+        $detachedList = NodeList::fromNative($detachedHost->childNodes);
+        self::assertSame($doc1->wrap($detached), $detachedList->item(0));
+
+        // Mixed-document native NodeList when $owner === null throws InvalidArgumentException
+        $twoDivs = IndexedHtmlDocument::createFromString('<!DOCTYPE html><div class="m">1</div><div class="m">2</div>');
+        $staticList = $twoDivs->document()->querySelectorAll('.m');
+        $secondRaw = $staticList->item(1);
+        self::assertNotNull($secondRaw);
+        $doc2->document()->adoptNode($secondRaw);
+
         $this->expectException(InvalidArgumentException::class);
-        NodeList::fromNative($doc2->document()->querySelectorAll('div'), $doc1);
+        NodeList::fromNative($staticList);
+    }
+
+    public function testFromIndexedElementsIterationAndMaterialization(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString('<!DOCTYPE html><p class="y">1</p><p class="y">2</p>');
+        $list = $doc->querySelectorAll('.y');
+
+        $iterated = [];
+        foreach ($list as $idx => $el) {
+            $iterated[$idx] = $el;
+        }
+        self::assertCount(2, $iterated);
+        self::assertSame($list->toArray(), $iterated);
+        self::assertSame($iterated[0], $list->item(0));
     }
 
     public function testFromQueryResultWrapsStaticQueryResultLazily(): void

@@ -6,6 +6,9 @@ on:
       - main
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   ci:
     name: PHP ${{ matrix.php }} (${{ matrix.deps }})
@@ -43,6 +46,9 @@ jobs:
           else
             composer install --no-interaction --prefer-dist --no-progress
           fi
+
+      - name: Security audit dependencies
+        run: composer audit --no-interaction
 
       - name: Check code style
         run: composer cs-check

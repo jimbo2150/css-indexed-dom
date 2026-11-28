@@ -113,6 +113,7 @@ HTML;
             'legacy pseudo-element' => '.title:before',
             'scope pseudo' => ':scope',
             'nested scope' => '.card:has(:scope)',
+            'leading utf8 bom' => "\xEF\xBB\xBF.card",
         ];
 
         foreach ($selectors as $name => $selector) {

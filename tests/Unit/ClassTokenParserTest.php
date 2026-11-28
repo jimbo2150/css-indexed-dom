@@ -40,5 +40,9 @@ final class ClassTokenParserTest extends TestCase
     {
         self::assertSame(['btn'], ClassTokenParser::parse('btn'));
         self::assertSame(['btn', 'btn-primary', 'btn'], ClassTokenParser::parse('btn  btn-primary   btn'));
+        self::assertSame(
+            ['lead', 'tail'],
+            ClassTokenParser::parse(str_repeat(' ', 50_000) . 'lead' . str_repeat("\t\n ", 10_000) . 'tail' . str_repeat(' ', 50_000)),
+        );
     }
 }

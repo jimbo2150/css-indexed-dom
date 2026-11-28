@@ -163,4 +163,73 @@ final class IndexedHtmlDocumentTest extends TestCase
         $this->expectException(DOMException::class);
         $doc->createFragment('', '123bad');
     }
+
+    public function testDocumentRootMutationsCreateElementNsNavigationAndSaveHtml(): void
+    {
+        $doc = IndexedHtmlDocument::createEmpty();
+        $html = $doc->createElement('html');
+        $doc->appendChild($html);
+
+        $head = $doc->createElement('head');
+        $body = $doc->createElement('body');
+        $html->append($head, $body);
+        self::assertSame($head, $doc->head);
+        self::assertSame($html, $doc->firstElementChild);
+        self::assertSame($html, $doc->lastElementChild);
+
+        $comment = $doc->document()->createComment('doctype-sibling');
+        $doc->prepend($comment);
+        $comment2 = $doc->document()->createComment('after-head');
+        $doc->insertBefore($comment2, $html);
+        self::assertSame(2, $doc->indexStats()->rebuildCount);
+
+        // createElementNS across SVG, MathML, XHTML, and null namespaces
+        $svg = $doc->createElementNS('http://www.w3.org/2000/svg', 'svg');
+        $grad = $doc->createElementNS('http://www.w3.org/2000/svg', 'linearGradient');
+        $grad->id = 'g1';
+        $rect = $doc->createElementNS('http://www.w3.org/2000/svg', 'svg:rect');
+        $svg->append($grad, $rect);
+
+        $math = $doc->createElementNS('http://www.w3.org/1998/Math/MathML', 'mi');
+        $xhtmlDiv = $doc->createElementNS('http://www.w3.org/1999/xhtml', 'DIV');
+        $nullEl = $doc->createElementNS(null, 'CustomTag');
+        $body->append($svg, $math, $xhtmlDiv, $nullEl);
+
+        self::assertSame('http://www.w3.org/2000/svg', $rect->namespaceURI);
+        self::assertSame('svg', $rect->prefix);
+        self::assertSame('rect', $rect->localName);
+        self::assertSame($grad, $doc->querySelector('linearGradient#g1'));
+        self::assertNull($doc->querySelector('lineargradient'));
+        self::assertSame($math, $doc->querySelector('mi'));
+        self::assertSame($xhtmlDiv, $doc->querySelector('div'));
+        self::assertSame($nullEl, $doc->querySelector('CustomTag'));
+        self::assertNull($doc->querySelector('customtag'));
+
+        $nullEl->remove();
+        self::assertNull($doc->querySelector('CustomTag'));
+
+        // saveHtml on IndexedDocumentFragment and raw Dom\Node
+        $frag = $doc->createFragment('<p class="fp">f</p>');
+        self::assertSame('<p class="fp">f</p>', $doc->saveHtml($frag));
+        self::assertSame('<!--after-head-->', $doc->saveHtml($comment2));
+
+        // Document root replaceChild, removeChild, replaceChildren
+        $newHtml = $doc->createElement('html');
+        $newHtml->innerHTML = '<body><p class="replaced-root">ok</p></body>';
+        $oldRemoved = $doc->replaceChild($newHtml, $html);
+        self::assertSame($html, $oldRemoved);
+        self::assertSame(1, $doc->querySelectorAll('.replaced-root')->length);
+
+        $removedRoot = $doc->removeChild($newHtml);
+        self::assertSame($newHtml, $removedRoot);
+        self::assertSame(0, $doc->querySelectorAll('.replaced-root')->length);
+
+        $finalHtml = $doc->createElement('html');
+        $finalHtml->innerHTML = '<body><span class="final">done</span></body>';
+        $doc->replaceChildren($finalHtml);
+        self::assertSame('done', $doc->querySelector('.final')?->textContent);
+
+        $doc->replaceChildren();
+        self::assertSame(0, $doc->querySelectorAll('*')->length);
+    }
 }

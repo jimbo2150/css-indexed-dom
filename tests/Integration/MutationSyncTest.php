@@ -211,7 +211,13 @@ final class MutationSyncTest extends TestCase
             $list->prepend($frag);
         }
         self::assertSame(1, $doc->indexStats()->rebuildCount);
-        self::assertSame(400, $doc->querySelectorAll('.row')->length);
+        $actualRows = $doc->querySelectorAll('.row');
+        $nativeRows = $doc->document()->querySelectorAll('.row');
+        self::assertSame(400, $actualRows->length);
+        self::assertSame($nativeRows->length, $actualRows->length);
+        foreach ($nativeRows as $idx => $nativeEl) {
+            self::assertSame($nativeEl, $actualRows->item($idx)?->element());
+        }
         self::assertSame('p199', $doc->querySelector('main#list > .row:first-child span')?->textContent);
         self::assertSame('a199', $doc->querySelector('main#list > .row:last-child span')?->textContent);
     }

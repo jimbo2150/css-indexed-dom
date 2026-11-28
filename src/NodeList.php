@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Jimbo2150\CssIndexedDom;
 
 use ArrayAccess;
-use ArrayIterator;
 use BadMethodCallException;
 use Countable;
 use Dom\DocumentFragment;
@@ -203,7 +202,7 @@ final class NodeList implements Countable, IteratorAggregate, ArrayAccess
             return;
         }
 
-        yield from new ArrayIterator($this->elements);
+        yield from $this->elements;
     }
 
     public function offsetExists(mixed $offset): bool

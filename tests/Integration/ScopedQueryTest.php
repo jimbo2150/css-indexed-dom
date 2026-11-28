@@ -39,8 +39,9 @@ final class ScopedQueryTest extends TestCase
         foreach ($nativeItems as $i => $el) {
             self::assertSame($el, $items->item($i)?->element());
         }
-        self::assertSame($s1->element()->querySelector('main.ctx .item'), $doc->querySelector('main.ctx .item', $s1)->element());
-        self::assertSame($doc->querySelector('main.ctx .item', $s1), $s1->querySelector('main.ctx .item'));
+        $scopedMatch = $doc->querySelector('main.ctx .item', $s1);
+        self::assertSame($s1->element()->querySelector('main.ctx .item'), $scopedMatch->element());
+        self::assertSame($scopedMatch, $s1->querySelector('main.ctx .item'));
         self::assertSame($items->toArray(), $s1->querySelectorAll('main.ctx .item')->toArray());
     }
 
@@ -94,5 +95,17 @@ final class ScopedQueryTest extends TestCase
 
         $this->expectException(InvalidArgumentException::class);
         $doc1->querySelector('div', $foreign);
+    }
+
+    public function testRawInsertedUnindexedScopeFallsBackToNativeSafely(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString('<!DOCTYPE html><main id="m"></main>');
+        $rawSection = $doc->document()->createElement('section');
+        $rawSection->innerHTML = '<span class="raw">ok</span>';
+        $doc->document()->getElementById('m')?->append($rawSection);
+
+        // Index has not been invalidated, so $rawSection is connected but not in $index ($bounds === null)
+        self::assertSame('ok', $doc->querySelector('.raw', $rawSection)?->textContent);
+        self::assertSame(1, $doc->querySelectorAll('.raw', $rawSection)->length);
     }
 }

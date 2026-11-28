@@ -69,7 +69,7 @@ final class SelectorPlanner
 
     private function compilePlan(string $selectors): SelectorPlan
     {
-        if (strlen($selectors) > self::MAX_PLANNABLE_SELECTOR_BYTES) {
+        if (strlen($selectors) > self::MAX_PLANNABLE_SELECTOR_BYTES || str_starts_with($selectors, "\xEF\xBB\xBF")) {
             return SelectorPlan::nativeFallback();
         }
 

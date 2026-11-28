@@ -53,7 +53,6 @@ final class EdgeCasesTest extends TestCase
         }
 
         self::assertSame($doc->document()->getElementById('myid'), $doc->getElementById('myid')->element());
-        self::assertNull($doc->getElementById('MYID'));
     }
 
     public function testLazyQuirksModeIdNonAsciiClassAndSvgParity(): void
@@ -64,9 +63,17 @@ final class EdgeCasesTest extends TestCase
             lazyIndex: true,
         );
 
-        // Lazy quirks-mode #id querySelector must NOT bypass to case-sensitive getElementById()
+        // Lazy quirks-mode #id querySelector and getElementById parity
         self::assertSame('1', $doc->querySelector('#MYID')?->textContent);
         self::assertFalse($doc->isDirty());
+        $lazyAgain = IndexedHtmlDocument::createFromString(
+            '<html><body><div id="MyId">1</div><div id="myid">2</div></body></html>',
+            LIBXML_NOERROR,
+            lazyIndex: true,
+        );
+        self::assertSame('1', $lazyAgain->getElementById('MyId')?->textContent);
+        self::assertNull($lazyAgain->getElementById('MYID'));
+        self::assertTrue($lazyAgain->isDirty());
 
         // Non-ASCII class uses ASCII-only case folding in quirks mode (`\c4 ` matches `Ä`, not `ä`)
         $nativeÄ = $doc->document()->querySelectorAll('.\c4 ');
@@ -165,7 +172,11 @@ final class EdgeCasesTest extends TestCase
 
         // Single branch > max(4, 2% of 44) candidates falls back to native querySelectorAll
         $single = $doc->querySelectorAll('main.wrap > div.row');
+        $nativeSingle = $doc->document()->querySelectorAll('main.wrap > div.row');
         self::assertSame(20, $single->length);
+        foreach ($nativeSingle as $i => $el) {
+            self::assertSame($el, $single->item($i)?->element());
+        }
 
         // Cumulative multi-branch Tier 2 > limit (3 + 3 = 6 > 4, while each branch has 3 <= 4) falls back cleanly
         $cumulDoc = IndexedHtmlDocument::createFromString(
@@ -208,6 +219,7 @@ final class EdgeCasesTest extends TestCase
             '.label:not(.muted)',
             'section.card, div.card > span.muted',
             ':is(.card, .label)',
+            ':is(.muted, .label)',
         ];
 
         foreach ($selectors as $sel) {
@@ -219,5 +231,30 @@ final class EdgeCasesTest extends TestCase
             }
             self::assertSame($frag->fragment()->querySelector($sel), $frag->querySelector($sel)?->element(), $sel);
         }
+
+        // Scoped :is() querySelector where branch 2 precedes branch 1 in document order
+        $docWithScope = IndexedHtmlDocument::createFromString(
+            '<!DOCTYPE html><section id="s"><span class="second">2</span><em class="first">1</em></section>',
+        );
+        $s = $docWithScope->getElementById('s');
+        self::assertNotNull($s);
+        self::assertSame('2', $s->querySelector(':is(.first, .second)')?->textContent);
+        self::assertSame('2', $docWithScope->querySelector(':is(.first, .second)', $s)?->textContent);
+    }
+
+    public function testPrependingDuplicateIdSortsLazyIdBucketInDocumentOrder(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString('<!DOCTYPE html><main id="m"><div id="dup">second</div></main>');
+        $main = $doc->getElementById('m');
+        self::assertNotNull($main);
+
+        $first = $doc->createElement('div');
+        $first->id = 'dup';
+        $first->textContent = 'first';
+        $main->prepend($first);
+
+        self::assertSame($first, $doc->getElementById('dup'));
+        self::assertSame($first, $doc->querySelector('#dup'));
+        self::assertSame(['first', 'second'], array_map(static fn($e): string => $e->textContent ?? '', $doc->querySelectorAll('#dup')->toArray()));
     }
 }

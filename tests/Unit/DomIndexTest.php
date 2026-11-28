@@ -289,6 +289,7 @@ final class DomIndexTest extends TestCase
         for ($i = 0; $i <= 130; $i++) {
             self::assertSame([], $index->getClassValues('miss-' . $i));
         }
+        self::assertSame(128, $index->singleBucketCacheSize());
     }
 
     public function testBuildUsesWhatwgAsciiWhitespaceOnlyForClassTokens(): void
@@ -321,5 +322,36 @@ final class DomIndexTest extends TestCase
         $next = $doc->createElement('div');
         $frag->append($next);
         self::assertFalse($index->insertSubtreesBetween($frag, $first, null));
+    }
+
+    public function testBuildHandlesLargeWhitespaceClassAndSyncTagUpdatesBuckets(): void
+    {
+        $pad = str_repeat(' ', 20_000);
+        $doc = HTMLDocument::createFromString('<!DOCTYPE html><div id="x" class="' . $pad . 'alpha' . $pad . 'beta' . $pad . '">x</div><svg><rect id="r"/></svg>');
+        $index = new DomIndex(quirksMode: false);
+        $index->build($doc);
+
+        self::assertCount(1, $index->getClassValues('alpha'));
+        self::assertCount(1, $index->getClassValues('beta'));
+
+        $div = $doc->getElementById('x');
+        self::assertNotNull($div);
+        $oldNs = $div->namespaceURI;
+        $oldLocal = $div->localName;
+        $div->rename('http://www.w3.org/1999/xhtml', 'section');
+        $index->syncTag($div, $oldNs, $oldLocal);
+
+        self::assertCount(0, $index->getTagValues('div'));
+        self::assertCount(1, $index->getTagValues('section'));
+
+        $rect = $doc->getElementById('r');
+        self::assertNotNull($rect);
+        $oldRectNs = $rect->namespaceURI;
+        $oldRectLocal = $rect->localName;
+        $rect->rename(null, 'CustomNode');
+        $index->syncTag($rect, $oldRectNs, $oldRectLocal);
+
+        self::assertCount(0, $index->getTagValues('rect'));
+        self::assertCount(1, $index->getTagValues('CustomNode'));
     }
 }
