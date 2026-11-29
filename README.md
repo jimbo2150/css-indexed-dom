@@ -142,7 +142,8 @@ $doc->invalidate(); // Frees index; next indexed query rebuilds lazily
 | :--- | :--- | :--- | :--- |
 | **Tier 1 (`PURE_INDEX`)** | Compound selector or `:is()` / `:where()` branches with only tag, `.class`, and/or `#id` | `.card`, `div.card.active`, `#hero`, `.bg-red-500\/50`, `:is(.a, .b)`, `:where(.a, p)` | Pure `DomIndex` bucket lookup + C-level `array_intersect_key()` (union + preorder sort for lists). Zero DOM scan. |
 | **Tier 2 (`HYBRID_SUBJECT`)** | Complex, attributed, pseudo, or anchored/complex `:is()` / `:where()` whose subjects have a tag, `.class`, or `#id` | `main > section.card:has(img)`, `article.card :is(h2.title, span.badge)`, `li.item:not(.disabled)` | Intersect subject buckets in $O(1)$, then verify small candidate sets ($\le \min(256, \max(4, 2\%))$) via `$el->matches()`. |
-| **Tier 3 (`NATIVE_FALLBACK`)** | Unindexable subjects, namespaces, `:scope`, invalid syntax, or **error cases (pseudo-elements)** | `*[data-x]`, `:is(.a, [data-x])`, `svg\|rect`, `.123`, `.btn::before` *(throws `DOMException`)*, `.btn:before` *(throws `DOMException`)* | Direct delegation to native `querySelectorAll()` / `querySelector()`. Pseudo-elements do not exist in the DOM and throw `DOMException` in native Lexbor; Tier 3 preserves exact exception parity. |
+| **Hybrid-Native Split (`querySelectorAll`)** | Mixed top-level comma lists or bare `:is()` / `:where()` combining indexable branches with safe unindexable branches | `:is(.a, [data-x])`, `:where(.a, :is(.b, [data-x]))`, `.a, *[data-x]` | Resolve indexable branches via Tier 1/2, execute only the unindexable slice natively in Lexbor, and merge in $O(\|M\| + \|N\|)$ preorder (`1.45x–5.89x` faster on typical mixed queries; defers when `lazyIndex` is unbuilt; `querySelector()` stays native for early short-circuiting). |
+| **Tier 3 (`NATIVE_FALLBACK`)** | Purely unindexable subjects, bare `*`, non-bare mixed `:is()`, namespaces, `:scope`, invalid syntax, or **error cases (pseudo-elements)** | `*[data-x]`, `:is(*, .a)`, `main > :is(.a, [data-x])`, `svg\|rect`, `.123`, `.btn::before` *(throws `DOMException`)*, `.btn:before` *(throws `DOMException`)* | Direct delegation to native `querySelectorAll()` / `querySelector()`. Pseudo-elements do not exist in the DOM and throw `DOMException` in native Lexbor; Tier 3 preserves exact exception parity. |
 
 ## API Overview
 
@@ -192,13 +193,13 @@ Measured on **PHP 8.5.13** (`opcache.enable_cli=1`, `XDEBUG_MODE=off`) across 6 
 | :--- | ---: | ---: | :---: |
 | **200x fragment append + `.featured` query** | `285.97 ms` | `2.72 ms` (**0** extra rebuilds) | **105.14x** |
 
-Run locally via `composer bench`, inspect all 50 queries with `php benchmarks/bench.php --list-queries`, or see [`docs/benchmarks.md`](docs/benchmarks.md) for all 7 batch sizes (`1, 5, 10, 20, 30, 40, 50`) and the complete 50-query catalog.
+Run locally via `composer bench`, run the mixed-selector benchmark via `php benchmarks/bench.php --hybrid-native`, inspect all 50 queries with `php benchmarks/bench.php --list-queries`, or see [`docs/benchmarks.md`](docs/benchmarks.md) for all 7 batch sizes (`1, 5, 10, 20, 30, 40, 50`), hybrid-native numbers, and the complete 50-query catalog.
 
 ## Security Boundaries
 
 - **`createFromFile($path)`:** Delegates to PHP's `Dom\HTMLDocument::createFromFile()`, which honors enabled PHP stream wrappers (`http://`, `php://`, `phar://`, local file paths, etc.). Never pass untrusted user input directly as `$path`.
 - **No HTML Sanitization & `$contextTag`:** `createFromString()`, `createFragment()`, `innerHTML` / `outerHTML`, `insertAdjacentHTML()`, and `saveHtml()` preserve HTML5 input verbatim without XSS filtering. Sanitize untrusted markup at your application boundary, and restrict `$contextTag` in `createFragment()` / `IndexedDocumentFragment::createFromString()` to a fixed allowlist (e.g. `div`, `tbody`).
-- **Untrusted HTML & CSS Selectors:** Selectors exceeding 4,096 bytes bypass `SelectorPlanner` and run directly on native Lexbor (`ext-dom`); rate-limit and bound untrusted selector strings. For untrusted HTML with high-cardinality class tokens, consider `lazyIndex: true` when queries are conditional, and note that direct mutations to raw `Dom\Attr` / `NamedNodeMap` objects require calling `$doc->invalidate()`.
+- **Untrusted HTML & CSS Selectors:** Selectors exceeding 4,096 bytes bypass `SelectorPlanner` and run directly on native Lexbor (`ext-dom`), and `SelectorPlanner` bounds expanded branch count (`64`), `:is()`/`:where()` depth (`8`), expanded predicate count (`512`), and shared plan cache entries (`256` up to 2,048 bytes each); rate-limit and bound untrusted selector strings, especially in long-lived worker processes. For untrusted HTML with high-cardinality class tokens, consider `lazyIndex: true` when queries are conditional, and note that direct mutations to raw `Dom\Attr` / `NamedNodeMap` objects require calling `$doc->invalidate()`.
 
 ## Documentation & Development
 

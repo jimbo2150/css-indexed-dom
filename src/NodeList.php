@@ -117,6 +117,10 @@ final class NodeList implements Countable, IteratorAggregate, ArrayAccess
      */
     public static function fromIndexedElements(array $rawElements, IndexedTreeEngine $engine): self
     {
+        if ($rawElements === []) {
+            return new self([]);
+        }
+
         $reflection = self::$reflection ??= new ReflectionClass(self::class);
         $instance = $reflection->newInstanceWithoutConstructor();
         $instance->elements = [];
@@ -137,6 +141,11 @@ final class NodeList implements Countable, IteratorAggregate, ArrayAccess
      */
     public static function fromQueryResult(NativeNodeList $list, IndexedTreeEngine $engine): self
     {
+        $length = $list->length;
+        if ($length <= 0) {
+            return new self([]);
+        }
+
         $reflection = self::$reflection ??= new ReflectionClass(self::class);
         $instance = $reflection->newInstanceWithoutConstructor();
         $instance->elements = [];
@@ -144,7 +153,7 @@ final class NodeList implements Countable, IteratorAggregate, ArrayAccess
         $instance->nativeQueryResult = $list;
         $instance->engine = $engine;
         // @phpstan-ignore property.readOnlyAssignNotInConstructor
-        $instance->length = max(0, $list->length);
+        $instance->length = $length;
 
         return $instance;
     }

@@ -23,6 +23,7 @@ final class SelectorPlanner
     public const int MAX_CACHED_SELECTOR_BYTES = 2048;
     public const int MAX_PLANNABLE_SELECTOR_BYTES = 4096;
     public const int MAX_PLANNABLE_BRANCHES = 64;
+    public const int MAX_EXPANDED_PREDICATES = 512;
 
     private const int MAX_IS_WHERE_DEPTH = 8;
 
@@ -110,9 +111,11 @@ final class SelectorPlanner
 
         $isSingleBranch = count($rawTokenBranches) === 1;
         $subjects = [];
+        /** @var list<string> $nativeSlices */
+        $nativeSlices = [];
 
         foreach ($rawTokenBranches as $rawBranch) {
-            $remainingBudget = self::MAX_PLANNABLE_BRANCHES - count($subjects);
+            $remainingBudget = self::MAX_PLANNABLE_BRANCHES - count($subjects) - count($nativeSlices);
             if ($remainingBudget <= 0) {
                 return SelectorPlan::nativeFallback();
             }
@@ -131,20 +134,45 @@ final class SelectorPlanner
                     $branchTokens[$branchCount - 1]->end - $branchTokens[0]->start,
                 );
 
-            $branchSubjects = $this->analyzeBranchTokens($branchTokens, $matchSelector, $remainingBudget, 0);
-            if ($branchSubjects === null || $branchSubjects === []) {
+            if (($bareInner = $this->extractBareIsWhereInnerTokens($branchTokens)) !== null) {
+                $split = $this->trySplitBareIsWhereInner($bareInner, $preprocessed, $matchSelector, $remainingBudget, 0);
+                if ($split === null) {
+                    return SelectorPlan::nativeFallback();
+                }
+                foreach ($split[0] as $subject) {
+                    $subjects[] = $subject;
+                }
+                foreach ($split[1] as $slice) {
+                    $nativeSlices[] = $slice;
+                }
+            } elseif (($branchSubjects = $this->analyzeBranchTokens($branchTokens, $matchSelector, $remainingBudget, 0)) !== null && $branchSubjects !== []) {
+                foreach ($branchSubjects as $subject) {
+                    $subjects[] = $subject;
+                }
+            } elseif (($nativeSlice = $this->extractSafeNativeSlice($branchTokens, $preprocessed, false)) !== null) {
+                $nativeSlices[] = $nativeSlice;
+            } else {
                 return SelectorPlan::nativeFallback();
             }
 
-            foreach ($branchSubjects as $subject) {
-                $subjects[] = $subject;
-            }
-            if (count($subjects) > self::MAX_PLANNABLE_BRANCHES) {
+            if (count($subjects) + count($nativeSlices) > self::MAX_PLANNABLE_BRANCHES) {
                 return SelectorPlan::nativeFallback();
             }
         }
 
-        return SelectorPlan::indexed($subjects);
+        if ($this->countTotalPredicates($subjects) > self::MAX_EXPANDED_PREDICATES) {
+            return SelectorPlan::nativeFallback();
+        }
+
+        if ($nativeSlices === []) {
+            return SelectorPlan::indexed($subjects);
+        }
+
+        if ($subjects === []) {
+            return SelectorPlan::nativeFallback();
+        }
+
+        return SelectorPlan::hybridNative($subjects, implode(', ', $nativeSlices));
     }
 
     /**
@@ -159,106 +187,13 @@ final class SelectorPlanner
             return null;
         }
 
-        if ($tokens[0]->type === CSSTokenType::Delim && $this->isExplicitCombinator($tokens[0]->value)) {
+        $scan = $this->scanTokensForTier3AndSubjectStart($tokens);
+        if ($scan === null) {
             return null;
         }
 
-        $parenDepth = 0;
-        $bracketDepth = 0;
-        $subjectStart = 0;
-        $hasCombinators = false;
-        $prevWasExplicitCombinator = false;
-
-        for ($i = 0; $i < $count; $i++) {
-            $tok = $tokens[$i];
-            $type = $tok->type;
-
-            if ($type === CSSTokenType::Function || $type === CSSTokenType::LeftParenthesis) {
-                if ($parenDepth === 0 && $bracketDepth === 0) {
-                    $prevWasExplicitCombinator = false;
-                }
-                $parenDepth++;
-                continue;
-            }
-            if ($type === CSSTokenType::RightParenthesis) {
-                $parenDepth = max(0, $parenDepth - 1);
-                if ($parenDepth === 0 && $bracketDepth === 0) {
-                    $prevWasExplicitCombinator = false;
-                }
-                continue;
-            }
-            if ($type === CSSTokenType::LeftSquareBracket) {
-                if ($parenDepth === 0 && $bracketDepth === 0) {
-                    $prevWasExplicitCombinator = false;
-                }
-                $bracketDepth++;
-                continue;
-            }
-            if ($type === CSSTokenType::RightSquareBracket) {
-                $bracketDepth = max(0, $bracketDepth - 1);
-                if ($parenDepth === 0 && $bracketDepth === 0) {
-                    $prevWasExplicitCombinator = false;
-                }
-                continue;
-            }
-
-            if ($type === CSSTokenType::Delim) {
-                if ($tok->value === '|' && $bracketDepth === 0) {
-                    return null;
-                }
-                if ($tok->value === '&') {
-                    return null;
-                }
-                if ($parenDepth === 0 && $bracketDepth === 0) {
-                    if ($this->isExplicitCombinator($tok->value)) {
-                        if ($prevWasExplicitCombinator) {
-                            return null;
-                        }
-                        $prevWasExplicitCombinator = true;
-                        $hasCombinators = true;
-                        $subjectStart = $i + 1;
-                        continue;
-                    }
-                    $prevWasExplicitCombinator = false;
-                }
-                continue;
-            }
-
-            if ($type === CSSTokenType::Colon) {
-                $next = $tokens[$i + 1] ?? null;
-                if ($next !== null && $next->type === CSSTokenType::Colon) {
-                    return null;
-                }
-                if ($next !== null && $next->type === CSSTokenType::Ident) {
-                    $lowerNext = strtolower($next->value);
-                    if ($lowerNext === 'scope' || isset(self::LEGACY_PSEUDO_ELEMENTS[$lowerNext])) {
-                        return null;
-                    }
-                }
-                if ($parenDepth === 0 && $bracketDepth === 0) {
-                    $prevWasExplicitCombinator = false;
-                }
-                continue;
-            }
-
-            if ($type === CSSTokenType::Whitespace && $parenDepth === 0 && $bracketDepth === 0) {
-                $hasCombinators = true;
-                $subjectStart = $i + 1;
-                continue;
-            }
-
-            if ($parenDepth === 0 && $bracketDepth === 0) {
-                $prevWasExplicitCombinator = false;
-            }
-        }
-
-        while ($subjectStart < $count && $tokens[$subjectStart]->type === CSSTokenType::Whitespace) {
-            $subjectStart++;
-        }
-
-        if ($subjectStart >= $count) {
-            return null;
-        }
+        $subjectStart = $scan['subjectStart'];
+        $hasCombinators = $scan['hasCombinators'];
 
         $tag = null;
         $classes = [];
@@ -386,8 +321,8 @@ final class SelectorPlanner
             return null;
         }
 
-        $classes = array_values(array_unique($classes));
-        $ids = array_values(array_unique($ids));
+        $classes = $this->uniqueStrings($classes);
+        $ids = $this->uniqueStrings($ids);
 
         $acc = [
             new CompoundSubject(
@@ -399,6 +334,10 @@ final class SelectorPlanner
             ),
         ];
 
+        if ($this->countTotalPredicates($acc) > self::MAX_EXPANDED_PREDICATES) {
+            return null;
+        }
+
         foreach ($expandedGroups as $group) {
             if (count($acc) * count($group) > $branchBudget) {
                 if (!$this->allSubjectsHaveIndexKey($acc)) {
@@ -409,6 +348,9 @@ final class SelectorPlanner
             }
 
             $nextAcc = [];
+            $nextPredicates = 0;
+            $exceededPredicates = false;
+
             foreach ($acc as $left) {
                 foreach ($group as $right) {
                     $tagConflict = false;
@@ -422,15 +364,32 @@ final class SelectorPlanner
                         $tagConflict = true;
                     }
 
+                    $mergedClasses = $this->mergeUniqueStrings($left->classes, $right->classes);
+                    $mergedIds = $this->mergeUniqueStrings($left->ids, $right->ids);
+                    $nextPredicates += ($mergedTag !== null ? 1 : 0) + count($mergedClasses) + count($mergedIds);
+                    if ($nextPredicates > self::MAX_EXPANDED_PREDICATES) {
+                        $exceededPredicates = true;
+                        break 2;
+                    }
+
                     $nextAcc[] = new CompoundSubject(
                         tag: $mergedTag,
-                        classes: array_values(array_unique([...$left->classes, ...$right->classes])),
-                        ids: array_values(array_unique([...$left->ids, ...$right->ids])),
+                        classes: $mergedClasses,
+                        ids: $mergedIds,
                         isPureSimple: $left->isPureSimple && $right->isPureSimple && !$tagConflict,
                         matchSelector: $matchSelector,
                     );
                 }
             }
+
+            if ($exceededPredicates) {
+                if (!$this->allSubjectsHaveIndexKey($acc)) {
+                    return null;
+                }
+                $acc = $this->downgradeSubjectsToTier2($acc);
+                continue;
+            }
+
             $acc = $nextAcc;
         }
 
@@ -476,6 +435,305 @@ final class SelectorPlanner
     }
 
     /**
+     * Extracts inner normalized tokens if `$tokens` is a bare `:is(...)` / `:where(...)`
+     * (optionally prefixed immediately by `*` with no intervening whitespace).
+     *
+     * @param list<CSSToken> $tokens
+     * @return ?list<CSSToken>
+     */
+    private function extractBareIsWhereInnerTokens(array $tokens): ?array
+    {
+        $count = count($tokens);
+        $pos = 0;
+        if ($count >= 3 && $tokens[0]->type === CSSTokenType::Delim && $tokens[0]->value === '*') {
+            $pos = 1;
+        }
+
+        if ($pos + 2 >= $count) {
+            return null;
+        }
+
+        $colon = $tokens[$pos];
+        $fn = $tokens[$pos + 1];
+        if ($colon->type !== CSSTokenType::Colon || $fn->type !== CSSTokenType::Function) {
+            return null;
+        }
+
+        $fnName = strtolower($fn->value);
+        if ($fnName !== 'is' && $fnName !== 'where') {
+            return null;
+        }
+
+        $innerStart = $pos + 2;
+        $pDepth = 1;
+        $i = $innerStart;
+        while ($i < $count && $pDepth > 0) {
+            $innerType = $tokens[$i]->type;
+            if ($innerType === CSSTokenType::Function || $innerType === CSSTokenType::LeftParenthesis) {
+                $pDepth++;
+            } elseif ($innerType === CSSTokenType::RightParenthesis) {
+                $pDepth--;
+            }
+            $i++;
+        }
+
+        if ($pDepth !== 0 || $i !== $count) {
+            return null;
+        }
+
+        return $this->normalizeTokenRange(
+            array_slice($tokens, $innerStart, $count - 1 - $innerStart),
+        );
+    }
+
+    /**
+     * Splits the inner tokens of a bare `:is(...)` / `:where(...)` into indexable
+     * `CompoundSubject` branches and safe native selector slices.
+     *
+     * @param list<CSSToken> $innerTokens
+     * @return ?array{0: list<CompoundSubject>, 1: list<string>}
+     */
+    private function trySplitBareIsWhereInner(
+        array $innerTokens,
+        string $preprocessed,
+        string $matchSelector,
+        int $branchBudget,
+        int $depth,
+    ): ?array {
+        if ($depth >= self::MAX_IS_WHERE_DEPTH || $branchBudget <= 0 || $innerTokens === []) {
+            return null;
+        }
+
+        $argSlices = $this->splitTopLevelComma($innerTokens);
+        if ($argSlices === [] || count($argSlices) > $branchBudget) {
+            return null;
+        }
+
+        $indexed = [];
+        $native = [];
+
+        foreach ($argSlices as $rawArgTokens) {
+            $argTokens = $this->normalizeTokenRange($rawArgTokens);
+            if ($argTokens === []) {
+                return null;
+            }
+
+            $remaining = $branchBudget - count($indexed) - count($native);
+            if ($remaining <= 0) {
+                return null;
+            }
+
+            $nestedInner = $this->extractBareIsWhereInnerTokens($argTokens);
+            if ($nestedInner !== null) {
+                $nestedSplit = $this->trySplitBareIsWhereInner($nestedInner, $preprocessed, $matchSelector, $remaining, $depth + 1);
+                if ($nestedSplit === null) {
+                    return null;
+                }
+                foreach ($nestedSplit[0] as $subject) {
+                    $indexed[] = $subject;
+                }
+                foreach ($nestedSplit[1] as $slice) {
+                    $native[] = $slice;
+                }
+                continue;
+            }
+
+            $argSubjects = $this->analyzeBranchTokens($argTokens, $matchSelector, $remaining, $depth + 1);
+            if ($argSubjects !== null && $argSubjects !== []) {
+                foreach ($argSubjects as $subject) {
+                    $indexed[] = $subject;
+                }
+                continue;
+            }
+
+            $nativeSlice = $this->extractSafeNativeSlice($argTokens, $preprocessed, true);
+            if ($nativeSlice === null) {
+                return null;
+            }
+            $native[] = $nativeSlice;
+        }
+
+        if ($indexed === [] && $native === []) {
+            return null;
+        }
+
+        return [$indexed, $native];
+    }
+
+    /**
+     * Validates and extracts a single native selector slice that does not violate Tier 3 routing rules
+     * (no namespaces, `&`, `::`, `:scope`, legacy pseudo-elements, bare `*`, or invalid syntax).
+     *
+     * @param list<CSSToken> $tokens
+     */
+    private function extractSafeNativeSlice(array $tokens, string $preprocessed, bool $requireStrictParse): ?string
+    {
+        $count = count($tokens);
+        if ($count === 0) {
+            return null;
+        }
+
+        if ($count === 1 && $tokens[0]->type === CSSTokenType::Delim && $tokens[0]->value === '*') {
+            return null;
+        }
+
+        if ($this->scanTokensForTier3AndSubjectStart($tokens) === null) {
+            return null;
+        }
+
+        $slice = substr(
+            $preprocessed,
+            $tokens[0]->start,
+            $tokens[$count - 1]->end - $tokens[0]->start,
+        );
+
+        if (!$requireStrictParse) {
+            return $slice;
+        }
+
+        try {
+            $parsed = CSSSelectorList::parse($slice);
+        } catch (InvalidArgumentException|CSSParserLimitException) {
+            return null;
+        }
+
+        if ($parsed->hasLeadingCombinator() || count($parsed->getSelectors()) !== 1) {
+            return null;
+        }
+
+        return $slice;
+    }
+
+    /**
+     * Scans a normalized branch token list for Tier 3 disqualifiers (`|`, `&`, `::`, `:scope`,
+     * legacy pseudo-elements, unbalanced delimiters, invalid explicit combinators) and locates
+     * the subject compound start index.
+     *
+     * @param list<CSSToken> $tokens
+     * @return ?array{subjectStart: int, hasCombinators: bool}
+     */
+    private function scanTokensForTier3AndSubjectStart(array $tokens): ?array
+    {
+        $count = count($tokens);
+        if ($count === 0) {
+            return null;
+        }
+
+        if ($tokens[0]->type === CSSTokenType::Delim && $this->isExplicitCombinator($tokens[0]->value)) {
+            return null;
+        }
+
+        $parenDepth = 0;
+        $bracketDepth = 0;
+        $subjectStart = 0;
+        $hasCombinators = false;
+        $prevWasExplicitCombinator = false;
+
+        for ($i = 0; $i < $count; $i++) {
+            $tok = $tokens[$i];
+            $type = $tok->type;
+
+            if ($type === CSSTokenType::Function || $type === CSSTokenType::LeftParenthesis) {
+                if ($parenDepth === 0 && $bracketDepth === 0) {
+                    $prevWasExplicitCombinator = false;
+                }
+                $parenDepth++;
+                continue;
+            }
+            if ($type === CSSTokenType::RightParenthesis) {
+                if ($parenDepth === 0) {
+                    return null;
+                }
+                $parenDepth--;
+                if ($parenDepth === 0 && $bracketDepth === 0) {
+                    $prevWasExplicitCombinator = false;
+                }
+                continue;
+            }
+            if ($type === CSSTokenType::LeftSquareBracket) {
+                if ($parenDepth === 0 && $bracketDepth === 0) {
+                    $prevWasExplicitCombinator = false;
+                }
+                $bracketDepth++;
+                continue;
+            }
+            if ($type === CSSTokenType::RightSquareBracket) {
+                if ($bracketDepth === 0) {
+                    return null;
+                }
+                $bracketDepth--;
+                if ($parenDepth === 0 && $bracketDepth === 0) {
+                    $prevWasExplicitCombinator = false;
+                }
+                continue;
+            }
+
+            if ($type === CSSTokenType::Delim) {
+                if ($tok->value === '|' && $bracketDepth === 0) {
+                    return null;
+                }
+                if ($tok->value === '&') {
+                    return null;
+                }
+                if ($parenDepth === 0 && $bracketDepth === 0) {
+                    if ($this->isExplicitCombinator($tok->value)) {
+                        if ($prevWasExplicitCombinator) {
+                            return null;
+                        }
+                        $prevWasExplicitCombinator = true;
+                        $hasCombinators = true;
+                        $subjectStart = $i + 1;
+                        continue;
+                    }
+                    $prevWasExplicitCombinator = false;
+                }
+                continue;
+            }
+
+            if ($type === CSSTokenType::Colon) {
+                $next = $tokens[$i + 1] ?? null;
+                if ($next !== null && $next->type === CSSTokenType::Colon) {
+                    return null;
+                }
+                if ($next !== null && $next->type === CSSTokenType::Ident) {
+                    $lowerNext = strtolower($next->value);
+                    if ($lowerNext === 'scope' || isset(self::LEGACY_PSEUDO_ELEMENTS[$lowerNext])) {
+                        return null;
+                    }
+                }
+                if ($parenDepth === 0 && $bracketDepth === 0) {
+                    $prevWasExplicitCombinator = false;
+                }
+                continue;
+            }
+
+            if ($type === CSSTokenType::Whitespace && $parenDepth === 0 && $bracketDepth === 0) {
+                $hasCombinators = true;
+                $subjectStart = $i + 1;
+                continue;
+            }
+
+            if ($parenDepth === 0 && $bracketDepth === 0) {
+                $prevWasExplicitCombinator = false;
+            }
+        }
+
+        if ($parenDepth !== 0 || $bracketDepth !== 0 || $prevWasExplicitCombinator) {
+            return null;
+        }
+
+        while ($subjectStart < $count && $tokens[$subjectStart]->type === CSSTokenType::Whitespace) {
+            $subjectStart++;
+        }
+
+        if ($subjectStart >= $count) {
+            return null;
+        }
+
+        return ['subjectStart' => $subjectStart, 'hasCombinators' => $hasCombinators];
+    }
+
+    /**
      * @param list<CSSToken> $tokens
      * @return list<list<CSSToken>>
      */
@@ -513,6 +771,64 @@ final class SelectorPlanner
     private function isExplicitCombinator(string $delim): bool
     {
         return $delim === '>' || $delim === '+' || $delim === '~';
+    }
+
+    /**
+     * @param list<CompoundSubject> $subjects
+     */
+    private function countTotalPredicates(array $subjects): int
+    {
+        $total = 0;
+        foreach ($subjects as $subject) {
+            $total += ($subject->tag !== null ? 1 : 0) + count($subject->classes) + count($subject->ids);
+        }
+
+        return $total;
+    }
+
+    /**
+     * @param list<string> $items
+     * @return list<string>
+     */
+    private function uniqueStrings(array $items): array
+    {
+        if (count($items) <= 1) {
+            return $items;
+        }
+
+        /** @var array<array-key, string> $map */
+        $map = [];
+        foreach ($items as $item) {
+            $map[$item] = $item;
+        }
+
+        return array_values($map);
+    }
+
+    /**
+     * @param list<string> $a
+     * @param list<string> $b
+     * @return list<string>
+     */
+    private function mergeUniqueStrings(array $a, array $b): array
+    {
+        if ($b === []) {
+            return $a;
+        }
+        if ($a === []) {
+            return $b;
+        }
+
+        /** @var array<array-key, string> $map */
+        $map = [];
+        foreach ($a as $item) {
+            $map[$item] = $item;
+        }
+        foreach ($b as $item) {
+            $map[$item] = $item;
+        }
+
+        return array_values($map);
     }
 
     /**

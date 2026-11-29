@@ -8,6 +8,8 @@ A reproducible CLI benchmark suite is included at [`benchmarks/bench.php`](../be
 composer bench
 # List all 50 queries with their execution tier:
 XDEBUG_MODE=off php -d opcache.enable_cli=1 benchmarks/bench.php --list-queries
+# Run the dedicated Hybrid-Native mixed-selector benchmark across all 6 DOM sizes:
+XDEBUG_MODE=off php -d opcache.enable_cli=1 benchmarks/bench.php --hybrid-native
 # Run specific DOM sizes or persist a new baseline into benchmarks/baseline.json:
 XDEBUG_MODE=off php -d opcache.enable_cli=1 benchmarks/bench.php --sizes=300,1200,4700
 XDEBUG_MODE=off php -d opcache.enable_cli=1 benchmarks/bench.php --record
@@ -120,6 +122,22 @@ Both paths parse identical `<article class="card featured"><span class="badge">n
 
 - **Full Rebuild (`invalidate()` + query):** `285.97 ms`
 - **O(subtree) Incremental (1 initial build, **0** extra rebuilds via `65_537` step cap):** **`2.72 ms`** (**105.14x faster** than full rebuild)
+
+### Hybrid-Native Mixed Selectors (`--hybrid-native`, PHP 8.5.13, OPcache On, Xdebug Off)
+
+Measures mixed queries combining indexable classes with unindexable attribute selectors (`Bare DOM` vs `Current` in **µs / query**, 100% element-path parity verified on all 6 DOM sizes):
+
+| Query | `300` Bare → Curr | `600` Bare → Curr | `1200` Bare → Curr | `2500` Bare → Curr | `3300` Bare → Curr | `4700` Bare → Curr |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`:is(.featured, [data-state="open"])`** (`querySelectorAll`) | `10.24 → 5.77` (**1.78x**) | `15.22 → 6.74` (**2.26x**) | `29.94 → 11.80` (**2.54x**) | `60.46 → 23.02` (**2.63x**) | `80.57 → 29.94` (**2.69x**) | `116.06 → 44.55` (**2.61x**) |
+| **`:is(.item, [data-state])`** (`querySelectorAll`) | `10.93 → 6.14` (**1.78x**) | `16.98 → 9.01` (**1.88x**) | `32.96 → 16.47` (**2.00x**) | `67.39 → 33.25` (**2.03x**) | `89.29 → 43.42` (**2.06x**) | `128.17 → 65.73` (**1.95x**) |
+| **`.featured, [data-state="open"]`** (`querySelectorAll`) | `5.94 → 4.09` (**1.45x**) | `10.95 → 6.63` (**1.65x**) | `21.30 → 11.93` (**1.79x**) | `44.03 → 22.91` (**1.92x**) | `58.35 → 30.20` (**1.93x**) | `84.42 → 45.60` (**1.85x**) |
+| **`:is(.featured, .cta, .brand, .nav-link, .badge, [data-state="open"])`** | `20.28 → 5.07` (**4.00x**) | `40.36 → 8.34` (**4.84x**) | `81.15 → 14.39` (**5.64x**) | `163.99 → 28.56` (**5.74x**) | `217.30 → 36.86` (**5.89x**) | `312.30 → 55.11` (**5.67x**) |
+| **`:is(.nonexistent, [data-nonexistent])`** (`querySelectorAll`) | `8.14 → 3.43` (**2.37x**) | `14.94 → 5.67` (**2.64x**) | `29.46 → 10.16` (**2.90x**) | `60.07 → 20.43` (**2.94x**) | `79.04 → 26.23` (**3.01x**) | `114.30 → 37.65` (**3.04x**) |
+| **`:is(.featured, [class])`** *(high-cardinality `[class]`)* | `9.75 → 12.64` (0.77x) | `18.37 → 26.30` (0.70x) | `36.24 → 51.36` (0.71x) | `74.25 → 107.30` (0.69x) | `98.08 → 141.63` (0.69x) | `143.41 → 209.17` (0.69x) |
+| **`:is(.brand, [data-nonexistent])`** (`querySelector` early hit) | `0.90 → 1.21` (0.75x) | `0.91 → 1.28` (0.71x) | `0.88 → 1.24` (0.71x) | `0.94 → 1.34` (0.70x) | `0.93 → 1.26` (0.74x) | `0.91 → 1.22` (0.74x) |
+
+> **Why:** Native Lexbor pays per-branch and `:is()` dispatch overhead on every visited element, so splitting indexable branches out of `querySelectorAll()` runs **1.45x–5.89x faster** on typical mixed queries. The trade-off is when the native remainder matches a large majority of the DOM (such as `[class]`, ~61% of elements), where merging in PHP costs more than native Lexbor; `querySelector()` stays on native fallback so early matches short-circuit in ~`1.2 µs`.
 
 ## Complexity Summary
 

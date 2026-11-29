@@ -15,6 +15,7 @@ use Jimbo2150\CssIndexedDom\Internal\IndexedTreeEngine;
 use Jimbo2150\CssIndexedDom\NodeList;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
+use WeakReference;
 
 final class NodeListTest extends TestCase
 {
@@ -218,5 +219,23 @@ final class NodeListTest extends TestCase
 
         $this->expectException(BadMethodCallException::class);
         unset($list[0]);
+    }
+
+    public function testEmptyInternalFactoriesDoNotRetainDocumentEngine(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString('<!DOCTYPE html><div>1</div>');
+        $rawDocRef = WeakReference::create($doc->document());
+        $engineRef = WeakReference::create($doc->engine());
+
+        $emptyIndexed = $doc->querySelectorAll('.missing');
+        $emptyNative = $doc->querySelectorAll('[data-missing]');
+        self::assertSame(0, $emptyIndexed->length);
+        self::assertSame(0, $emptyNative->length);
+
+        unset($doc);
+        gc_collect_cycles();
+
+        self::assertNull($engineRef->get());
+        self::assertNull($rawDocRef->get());
     }
 }

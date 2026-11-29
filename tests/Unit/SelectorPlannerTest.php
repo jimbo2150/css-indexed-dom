@@ -155,19 +155,17 @@ final class SelectorPlannerTest extends TestCase
     {
         self::assertTrue($this->planner->plan('*')->nativeFallback);
         self::assertTrue($this->planner->plan('*[data-x]')->nativeFallback);
-        self::assertTrue($this->planner->plan(':is(.a, [data-x])')->nativeFallback);
         self::assertTrue($this->planner->plan(':is(*, .a)')->nativeFallback);
+        self::assertTrue($this->planner->plan('.a, *')->nativeFallback);
         self::assertTrue($this->planner->plan(':is()')->nativeFallback);
         self::assertTrue($this->planner->plan(':where()')->nativeFallback);
         self::assertTrue($this->planner->plan(':is(.a, )')->nativeFallback);
         self::assertTrue($this->planner->plan(':is(.a, .123)')->nativeFallback);
-        self::assertTrue($this->planner->plan(':is(.a, :bogus)')->nativeFallback);
         self::assertTrue($this->planner->plan(':is(.a, > .b)')->nativeFallback);
         self::assertTrue($this->planner->plan(':is(.a, div > > .b)')->nativeFallback);
         self::assertTrue($this->planner->plan(':is(.a, .b:[x])')->nativeFallback);
         self::assertTrue($this->planner->plan(':is(.a, .b:.c)')->nativeFallback);
         self::assertTrue($this->planner->plan('[href]')->nativeFallback);
-        self::assertTrue($this->planner->plan('.a, *[data-x]')->nativeFallback);
 
         self::assertTrue($this->planner->plan('')->nativeFallback);
         self::assertTrue($this->planner->plan('   ')->nativeFallback);
@@ -178,6 +176,217 @@ final class SelectorPlannerTest extends TestCase
         self::assertTrue($this->planner->plan('.a,')->nativeFallback);
         self::assertTrue($this->planner->plan('> .a')->nativeFallback);
         self::assertTrue($this->planner->plan("\xEF\xBB\xBF.card")->nativeFallback);
+    }
+
+    public function testHybridNativePlansForMixedListsAndBareIsWhere(): void
+    {
+        // Bare :is() / :where() / *:is()
+        $bareIs = $this->planner->plan(':is(.a, [data-x])');
+        self::assertFalse($bareIs->nativeFallback);
+        self::assertCount(1, $bareIs->branches);
+        self::assertTrue($bareIs->branches[0]->isPureSimple);
+        self::assertSame(['a'], $bareIs->branches[0]->classes);
+        self::assertSame(':is(.a, [data-x])', $bareIs->branches[0]->matchSelector);
+        self::assertSame('[data-x]', $bareIs->nativeSelector);
+
+        $bareWhere = $this->planner->plan(':where(.a, [data-x])');
+        self::assertFalse($bareWhere->nativeFallback);
+        self::assertCount(1, $bareWhere->branches);
+        self::assertSame('[data-x]', $bareWhere->nativeSelector);
+
+        $univIs = $this->planner->plan('*:is(.a, [data-x])');
+        self::assertFalse($univIs->nativeFallback);
+        self::assertCount(1, $univIs->branches);
+        self::assertSame(['a'], $univIs->branches[0]->classes);
+        self::assertSame('[data-x]', $univIs->nativeSelector);
+
+        // Nested bare :is(:where(...))
+        $nested = $this->planner->plan(':is(.a, :where(.b, [data-x]))');
+        self::assertFalse($nested->nativeFallback);
+        self::assertCount(2, $nested->branches);
+        self::assertSame(['a'], $nested->branches[0]->classes);
+        self::assertSame(['b'], $nested->branches[1]->classes);
+        self::assertSame('[data-x]', $nested->nativeSelector);
+
+        // Top-level comma lists and multi-native combinations
+        $commaList = $this->planner->plan('.a, *[data-x]');
+        self::assertFalse($commaList->nativeFallback);
+        self::assertCount(1, $commaList->branches);
+        self::assertSame(['a'], $commaList->branches[0]->classes);
+        self::assertSame('*[data-x]', $commaList->nativeSelector);
+
+        $mixedMulti = $this->planner->plan('div.card, [data-x], main > .badge:has(i), [href^="https"]');
+        self::assertFalse($mixedMulti->nativeFallback);
+        self::assertCount(2, $mixedMulti->branches);
+        self::assertTrue($mixedMulti->branches[0]->isPureSimple);
+        self::assertSame('div', $mixedMulti->branches[0]->tag);
+        self::assertSame(['card'], $mixedMulti->branches[0]->classes);
+        self::assertFalse($mixedMulti->branches[1]->isPureSimple);
+        self::assertSame(['badge'], $mixedMulti->branches[1]->classes);
+        self::assertSame('[data-x], [href^="https"]', $mixedMulti->nativeSelector);
+
+        $idMixed = $this->planner->plan('#hero, [data-x]');
+        self::assertFalse($idMixed->nativeFallback);
+        self::assertCount(1, $idMixed->branches);
+        self::assertSame(['hero'], $idMixed->branches[0]->ids);
+        self::assertSame('[data-x]', $idMixed->nativeSelector);
+
+        $tier2Mixed = $this->planner->plan(':is(main > .a, [data-x])');
+        self::assertFalse($tier2Mixed->nativeFallback);
+        self::assertCount(1, $tier2Mixed->branches);
+        self::assertFalse($tier2Mixed->branches[0]->isPureSimple);
+        self::assertSame(['a'], $tier2Mixed->branches[0]->classes);
+        self::assertSame(':is(main > .a, [data-x])', $tier2Mixed->branches[0]->matchSelector);
+        self::assertSame('[data-x]', $tier2Mixed->nativeSelector);
+
+        // Forgiving unknown pseudo inside :is() plans as hybrid-native; runtime catches DOMException
+        $forgivingBogus = $this->planner->plan(':is(.a, :bogus)');
+        self::assertFalse($forgivingBogus->nativeFallback);
+        self::assertCount(1, $forgivingBogus->branches);
+        self::assertSame(':bogus', $forgivingBogus->nativeSelector);
+
+        // Nesting pure-native :is() inside mixed :is() or comma list
+        $nestedAllNative = $this->planner->plan(':is(.a, :is([data-x], [data-y]))');
+        self::assertFalse($nestedAllNative->nativeFallback);
+        self::assertCount(1, $nestedAllNative->branches);
+        self::assertSame('[data-x], [data-y]', $nestedAllNative->nativeSelector);
+
+        $commaAllNativeIs = $this->planner->plan('.a, :is([data-x], [data-y])');
+        self::assertFalse($commaAllNativeIs->nativeFallback);
+        self::assertCount(1, $commaAllNativeIs->branches);
+        self::assertSame('[data-x], [data-y]', $commaAllNativeIs->nativeSelector);
+
+        // Uppercase :IS / :WHERE, nested *:is(), functional/universal native slices, CRLF & comments
+        $upperIs = $this->planner->plan(':IS(.a, [data-x])');
+        self::assertFalse($upperIs->nativeFallback);
+        self::assertCount(1, $upperIs->branches);
+        self::assertSame('[data-x]', $upperIs->nativeSelector);
+
+        $univWhere = $this->planner->plan('*:WHERE(.a, [data-x])');
+        self::assertFalse($univWhere->nativeFallback);
+        self::assertCount(1, $univWhere->branches);
+        self::assertSame('[data-x]', $univWhere->nativeSelector);
+
+        $nestedUniv = $this->planner->plan(':is(.a, *:is(.b, [data-x]))');
+        self::assertFalse($nestedUniv->nativeFallback);
+        self::assertCount(2, $nestedUniv->branches);
+        self::assertSame('[data-x]', $nestedUniv->nativeSelector);
+
+        $functionalNative = $this->planner->plan('.a, :not([data-x]), :has(> .b)');
+        self::assertFalse($functionalNative->nativeFallback);
+        self::assertCount(1, $functionalNative->branches);
+        self::assertSame(':not([data-x]), :has(> .b)', $functionalNative->nativeSelector);
+
+        $univDescNative = $this->planner->plan(':is(.a, main > *)');
+        self::assertFalse($univDescNative->nativeFallback);
+        self::assertCount(1, $univDescNative->branches);
+        self::assertSame('main > *', $univDescNative->nativeSelector);
+
+        $crlfHybrid = $this->planner->plan(".a,\r\n[data-x]");
+        self::assertFalse($crlfHybrid->nativeFallback);
+        self::assertSame('[data-x]', $crlfHybrid->nativeSelector);
+
+        $commentHybrid = $this->planner->plan(':is(/* c1 */ .a, /* c2 */ [data-x])');
+        self::assertFalse($commentHybrid->nativeFallback);
+        self::assertCount(1, $commentHybrid->branches);
+        self::assertSame('[data-x]', $commentHybrid->nativeSelector);
+
+        // Regular pure-simple plans keep nativeSelector === null
+        self::assertNull($this->planner->plan('.a, .b')->nativeSelector);
+        self::assertNull($this->planner->plan('div:is(.a, [data-x])')->nativeSelector);
+    }
+
+    public function testHybridNativeDisallowedAndBoundaryCasesFallbackToTier3(): void
+    {
+        // Descendant `* :is(...)` has whitespace after `*`, so it is NOT bare `*:is(...)`
+        self::assertTrue($this->planner->plan('* :is(.a, [data-x])')->nativeFallback);
+
+        // Standalone all-native lists and :is() fall back to Tier 3
+        self::assertTrue($this->planner->plan(':is([data-x], [data-y])')->nativeFallback);
+        self::assertTrue($this->planner->plan('[data-x], [data-y]')->nativeFallback);
+
+        // Non-bare outer context (no rewriting)
+        self::assertTrue($this->planner->plan('main > :is(.a, [data-x])')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, [data-x]):not(.off)')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, [data-x])[data-y]')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, [data-x]):where(.b, [data-y])')->nativeFallback);
+
+        // Disallowed constructs in native slice still force Tier 3
+        self::assertTrue($this->planner->plan('.a, .b::before')->nativeFallback);
+        self::assertTrue($this->planner->plan('.a, .b:before')->nativeFallback);
+        self::assertTrue($this->planner->plan('.a, :scope > .b')->nativeFallback);
+        self::assertTrue($this->planner->plan('.a, svg|rect')->nativeFallback);
+        self::assertTrue($this->planner->plan('.a, & .b')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, :scope > .b)')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, :has(:scope))')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, svg|rect)')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, col || td)')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, [lang|="en"])')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, & .b)')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, [data-x]:AFTER)')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, [data-x]:first-line)')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, [data-x]:first-letter)')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, :is(*))')->nativeFallback);
+
+        // Trailing combinators and unbalanced delimiters in native slice force Tier 3
+        self::assertTrue($this->planner->plan(':is(.a, [data-x] >)')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, [data-x] +)')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, [data-x] ~)')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, [data-x]])')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, [data-x)))')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, :not([data-x))')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(.a, [data-x]:)')->nativeFallback);
+
+        // Depth ceiling: 8 succeeds, 9 falls back to Tier 3 (alone or paired with indexed branch)
+        $depth8Mixed = str_repeat(':is(', 8) . '.deep, [data-x]' . str_repeat(')', 8);
+        $depth8Plan = $this->planner->plan($depth8Mixed);
+        self::assertFalse($depth8Plan->nativeFallback);
+        self::assertSame('[data-x]', $depth8Plan->nativeSelector);
+
+        $depth9Mixed = str_repeat(':is(', 9) . '.deep, [data-x]' . str_repeat(')', 9);
+        self::assertTrue($this->planner->plan($depth9Mixed)->nativeFallback);
+        self::assertTrue($this->planner->plan('.outer, ' . $depth9Mixed)->nativeFallback);
+
+        // Cumulative branch budget (loop + inner guards, indexed + native <= 64)
+        $indexed62 = implode(', ', array_map(static fn(int $n): string => '.c' . $n, range(1, 62)));
+        $indexed63 = implode(', ', array_map(static fn(int $n): string => '.c' . $n, range(1, 63)));
+        $indexed64 = implode(', ', array_map(static fn(int $n): string => '.c' . $n, range(1, 64)));
+
+        $inside64 = $this->planner->plan(':is(' . $indexed63 . ', [data-x])');
+        self::assertFalse($inside64->nativeFallback);
+        self::assertCount(63, $inside64->branches);
+        self::assertSame('[data-x]', $inside64->nativeSelector);
+
+        self::assertTrue($this->planner->plan(':is(' . $indexed64 . ', [data-x])')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(' . $indexed64 . '), [data-x]')->nativeFallback);
+        self::assertTrue($this->planner->plan(':is(:is(' . $indexed64 . '), [data-x])')->nativeFallback);
+
+        $outerPlusInner64 = $this->planner->plan('.outer, :is(' . $indexed62 . ', [data-x])');
+        self::assertFalse($outerPlusInner64->nativeFallback);
+        self::assertCount(63, $outerPlusInner64->branches);
+        self::assertSame('[data-x]', $outerPlusInner64->nativeSelector);
+
+        self::assertTrue($this->planner->plan('.outer, :is(' . $indexed63 . ', [data-x])')->nativeFallback);
+
+        $over64Is = ':is(' . implode(', ', array_map(static fn(int $n): string => '.c' . $n, range(1, 65))) . ')';
+        self::assertTrue($this->planner->plan('.outer, ' . $over64Is)->nativeFallback);
+    }
+
+    public function testExpandedPredicateBudgetPreventsCartesianMemoryAmplification(): void
+    {
+        $classes350 = implode('', array_map(static fn(int $n): string => '.c' . $n, range(1, 350)));
+        $sixPairs = ':is(.a,.b):is(.c,.d):is(.e,.f):is(.g,.h):is(.i,.j):is(.k,.l)';
+        $cartesianPlan = $this->planner->plan($classes350 . $sixPairs);
+
+        self::assertFalse($cartesianPlan->nativeFallback);
+        self::assertCount(1, $cartesianPlan->branches);
+        self::assertFalse($cartesianPlan->branches[0]->isPureSimple);
+        self::assertCount(350, $cartesianPlan->branches[0]->classes);
+
+        // Multi-branch exceeding MAX_EXPANDED_PREDICATES falls back safely to Tier 3
+        $classes300A = implode('', array_map(static fn(int $n): string => '.a' . $n, range(1, 300)));
+        $classes300B = implode('', array_map(static fn(int $n): string => '.b' . $n, range(1, 300)));
+        self::assertTrue($this->planner->plan($classes300A . ', ' . $classes300B)->nativeFallback);
     }
 
     public function testIsAndWhereExpandSimpleNestedComplexAnchoredAndChainedSelectors(): void

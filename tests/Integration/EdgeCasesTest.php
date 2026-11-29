@@ -6,6 +6,7 @@ namespace Jimbo2150\CssIndexedDom\Tests\Integration;
 
 use DOMException;
 use Jimbo2150\CssIndexedDom\IndexedHtmlDocument;
+use Jimbo2150\CssIndexedDom\Internal\SelectorPlanner;
 use PHPUnit\Framework\TestCase;
 
 final class EdgeCasesTest extends TestCase
@@ -256,5 +257,158 @@ final class EdgeCasesTest extends TestCase
         self::assertSame($first, $doc->getElementById('dup'));
         self::assertSame($first, $doc->querySelector('#dup'));
         self::assertSame(['first', 'second'], array_map(static fn($e): string => $e->textContent ?? '', $doc->querySelectorAll('#dup')->toArray()));
+    }
+
+    public function testHybridNativeLazyIndexDeferralAndActivation(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString(
+            '<!DOCTYPE html><body><div class="a">1</div><span data-x="1">2</span></body>',
+            lazyIndex: true,
+        );
+
+        // Hybrid-native querySelectorAll & querySelector must NOT trigger index build when lazy and unbuilt
+        $lazyRes = $doc->querySelectorAll(':is(.a, [data-x])');
+        self::assertTrue($doc->isDirty());
+        self::assertSame(['1', '2'], array_map(static fn($e): string => $e->textContent ?? '', $lazyRes->toArray()));
+        self::assertSame('1', $doc->querySelector(':is(.a, [data-x])')?->textContent);
+        self::assertTrue($doc->isDirty());
+
+        // Lazy fragment also defers until indexed
+        $frag = $doc->createFragment('<div class="a">f1</div><span data-x="1">f2</span>', lazyIndex: true);
+        self::assertSame(['f1', 'f2'], array_map(static fn($e): string => $e->textContent ?? '', $frag->querySelectorAll(':is(.a, [data-x])')->toArray()));
+        self::assertSame('f1', $frag->querySelector(':is(.a, [data-x])')?->textContent);
+        self::assertTrue($frag->isDirty());
+
+        // Building index via a Tier 1 query activates hybrid-native on subsequent queries
+        self::assertSame(1, $doc->querySelectorAll('.a')->length);
+        self::assertFalse($doc->isDirty());
+        $rebuildsAfterBuild = $doc->indexStats()->rebuildCount;
+
+        $indexedRes = $doc->querySelectorAll(':is(.a, [data-x])');
+        self::assertSame(['1', '2'], array_map(static fn($e): string => $e->textContent ?? '', $indexedRes->toArray()));
+
+        // After invalidate(), hybrid-native defers again without rebuilding
+        $doc->invalidate();
+        self::assertTrue($doc->isDirty());
+        self::assertSame(['1', '2'], array_map(static fn($e): string => $e->textContent ?? '', $doc->querySelectorAll(':is(.a, [data-x])')->toArray()));
+        self::assertSame('1', $doc->querySelector(':is(.a, [data-x])')?->textContent);
+        self::assertTrue($doc->isDirty());
+        self::assertSame($rebuildsAfterBuild, $doc->indexStats()->rebuildCount);
+    }
+
+    public function testHybridNativeExecutionProofAndWrapperIdentityAcrossAllReturnPaths(): void
+    {
+        $planner = SelectorPlanner::shared();
+        $plan = $planner->plan(':is(.a, [data-x])');
+        self::assertFalse($plan->nativeFallback);
+        self::assertSame('[data-x]', $plan->nativeSelector);
+
+        $doc = IndexedHtmlDocument::createFromString(
+            '<!DOCTYPE html><body><div class="a">1</div><span data-x="1">2</span><p>3</p></body>',
+        );
+        $el1 = $doc->querySelector('.a');
+        $el2 = $doc->querySelector('[data-x]');
+        self::assertNotNull($el1);
+        self::assertNotNull($el2);
+
+        // Mutate raw <p> class to `a` without invalidate(): proves `.a` reads from $index while `[data-x]` runs native
+        $rawP = $doc->document()->querySelector('p');
+        self::assertNotNull($rawP);
+        $rawP->className = 'a';
+
+        $beforeInvalidate = $doc->querySelectorAll(':is(.a, [data-x])');
+        self::assertSame([$el1, $el2], $beforeInvalidate->toArray());
+
+        // After invalidate(), lazy deferral routes to native and sees raw class `a` without rebuilding
+        $doc->invalidate();
+        $lazyAfterInvalidate = $doc->querySelectorAll(':is(.a, [data-x])');
+        self::assertTrue($doc->isDirty());
+        self::assertSame(3, $lazyAfterInvalidate->length);
+        self::assertSame($el1, $lazyAfterInvalidate->item(0));
+        self::assertSame($el2, $lazyAfterInvalidate[1]);
+
+        // Rebuild and verify wrapper identity across empty-indexed, empty-native, and merged paths
+        $doc->rebuild();
+        $emptyIndexed = $doc->querySelectorAll('.missing, [data-x]');
+        self::assertSame([$el2], $emptyIndexed->toArray());
+        self::assertSame($el2, $emptyIndexed->item(0));
+
+        $emptyNative = $doc->querySelectorAll('.a, [data-missing]');
+        self::assertSame($el1, $emptyNative->item(0));
+
+        $merged = $doc->querySelectorAll(':is(.a, [data-x])');
+        self::assertSame($el1, $merged->item(0));
+        self::assertSame($el2, $merged->item(1));
+        self::assertSame([$el1, $el2, $doc->wrap($rawP)], iterator_to_array($merged));
+    }
+
+    public function testHybridNativeQuerySelectorDoesNotBypassNativeShortCircuit(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString(
+            '<!DOCTYPE html><body><span data-x="1">first</span><div id="hero">second</div></body>',
+        );
+
+        self::assertSame('first', $doc->querySelector('#hero, [data-x]')?->textContent);
+        self::assertSame('first', $doc->querySelector(':is(#hero, [data-x])')?->textContent);
+        self::assertSame(['first', 'second'], array_map(
+            static fn($e): string => $e->textContent ?? '',
+            $doc->querySelectorAll('#hero, [data-x]')->toArray(),
+        ));
+    }
+
+    public function testHybridNativeQuirksModeParity(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString(
+            '<html><body><div class="Foo">1</div><span data-x="1">2</span><p class="foo" data-x="2">3</p></body></html>',
+            LIBXML_NOERROR,
+        );
+
+        self::assertTrue($doc->indexStats()->quirksMode);
+
+        $expected = $doc->document()->querySelectorAll(':is(.FOO, [data-x])');
+        $actual = $doc->querySelectorAll(':is(.FOO, [data-x])');
+        self::assertSame(count($expected), $actual->length);
+        foreach ($expected as $i => $el) {
+            self::assertSame($el, $actual->item($i)?->element());
+        }
+    }
+
+    public function testHybridNativeTier2CandidateCapFallback(): void
+    {
+        $plan = SelectorPlanner::shared()->plan('main.wrap > div.row, [data-x]');
+        self::assertFalse($plan->nativeFallback);
+        self::assertSame('[data-x]', $plan->nativeSelector);
+
+        $items = str_repeat('<div class="row"><span class="cell">ok</span></div>', 20);
+        $doc = IndexedHtmlDocument::createFromString(
+            '<!DOCTYPE html><main class="wrap">' . $items . '<p data-x="1">tail</p></main>',
+        );
+
+        $expected = $doc->document()->querySelectorAll('main.wrap > div.row, [data-x]');
+        $actual = $doc->querySelectorAll('main.wrap > div.row, [data-x]');
+        self::assertSame(count($expected), $actual->length);
+        foreach ($expected as $i => $el) {
+            self::assertSame($el, $actual->item($i)?->element());
+        }
+    }
+
+    public function testHybridNativeExternalMutationDefensiveFallback(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString(
+            '<!DOCTYPE html><body><main id="m"><div class="a">1</div></main></body>',
+        );
+
+        // Mutate raw underlying DOM directly without calling invalidate()
+        $rawAdded = $doc->document()->createElement('span');
+        $rawAdded->setAttribute('data-x', '1');
+        $rawAdded->textContent = '2';
+        $doc->document()->getElementById('m')?->append($rawAdded);
+
+        $expected = $doc->document()->querySelectorAll(':is(.a, [data-x])');
+        $actual = $doc->querySelectorAll(':is(.a, [data-x])');
+        self::assertSame(2, $actual->length);
+        foreach ($expected as $i => $el) {
+            self::assertSame($el, $actual->item($i)?->element());
+        }
     }
 }

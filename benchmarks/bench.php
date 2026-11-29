@@ -284,11 +284,12 @@ if (in_array('--list-queries', $args, true)) {
         $plan = $planner->plan($selector);
         $tier = match (true) {
             $plan->nativeFallback => 'Tier 3 (Native)',
+            $plan->nativeSelector !== null => 'Tier 2+3 (Hybrid Native)',
             array_all($plan->branches, static fn($b): bool => $b->isPureSimple) => 'Tier 1 (Pure Index)',
             default => 'Tier 2 (Hybrid)',
         };
         echo sprintf(
-            "#%02d | %-16s | %-19s | %s\n",
+            "#%02d | %-16s | %-24s | %s\n",
             $i + 1,
             $single ? 'querySelector' : 'querySelectorAll',
             $tier,
@@ -306,6 +307,78 @@ foreach ($args as $arg) {
             $targetSizes = $parsed;
         }
     }
+}
+
+if (in_array('--hybrid-native', $args, true)) {
+    /** @var list<array{0: string, 1: string, 2: bool}> $hybridCases [label, selector, single] */
+    $hybridCases = [
+        ['Rare :is() + attr', ':is(.featured, [data-state="open"])', false],
+        ['Common :is() + attr', ':is(.item, [data-state])', false],
+        ['Comma list + attr', '.featured, [data-state="open"]', false],
+        ['5 classes + attr :is()', ':is(.featured, .cta, .brand, .nav-link, .badge, [data-state="open"])', false],
+        ['Zero-match :is()', ':is(.nonexistent, [data-nonexistent])', false],
+        ['High-cardinality [class]', ':is(.featured, [class])', false],
+        ['querySelector() early hit', ':is(.brand, [data-nonexistent])', true],
+    ];
+
+    echo sprintf("PHP %s | Hybrid-Native Benchmark | Sizes: %s\n", PHP_VERSION, implode(', ', $targetSizes));
+
+    $planner = SelectorPlanner::shared();
+    foreach ($targetSizes as $size) {
+        $html = buildModernWebsiteHtml($size);
+        $nativeDoc = HTMLDocument::createFromString($html);
+        $indexedDoc = IndexedHtmlDocument::createFromString($html);
+        if ($indexedDoc->indexStats()->elementCount !== $size) {
+            fwrite(STDERR, sprintf("Hybrid-native fixture size mismatch: expected %d elements, got %d\n", $size, $indexedDoc->indexStats()->elementCount));
+            exit(1);
+        }
+        $iters = $size <= 1200 ? 400 : 200;
+
+        echo "\n" . str_repeat('=', 96) . "\n";
+        echo sprintf("DOM SIZE: %d elements (iterations: %d)\n", $size, $iters);
+        echo str_repeat('-', 96) . "\n";
+        echo sprintf("%-28s | %-10s | %-10s | %-10s | %-8s\n", 'Query', 'Bare DOM', 'Current', 'Speedup', 'Matches');
+
+        foreach ($hybridCases as [$label, $selector, $single]) {
+            $plan = $planner->plan($selector);
+            if ($plan->nativeFallback || $plan->nativeSelector === null) {
+                fwrite(STDERR, sprintf("Expected hybrid-native plan for %s (%s)\n", $label, $selector));
+                exit(1);
+            }
+            if ($single) {
+                $nPath = $nativeDoc->querySelector($selector)?->getNodePath();
+                $iPath = $indexedDoc->querySelector($selector)?->getNodePath();
+                if ($nPath !== $iPath) {
+                    fwrite(STDERR, sprintf("Hybrid-native parity mismatch on %s (%s)\n", $label, $selector));
+                    exit(1);
+                }
+                $matches = $nPath !== null ? 1 : 0;
+                $bareUs = measureAvgMs(static fn() => $nativeDoc->querySelector($selector), $iters) * 1000.0;
+                $currUs = measureAvgMs(static fn() => $indexedDoc->querySelector($selector), $iters) * 1000.0;
+            } else {
+                $nList = $nativeDoc->querySelectorAll($selector);
+                $iList = $indexedDoc->querySelectorAll($selector);
+                $nCount = count($nList);
+                if ($nCount !== $iList->length) {
+                    fwrite(STDERR, sprintf("Hybrid-native count mismatch on %s: native=%d indexed=%d\n", $label, $nCount, $iList->length));
+                    exit(1);
+                }
+                for ($k = 0; $k < $nCount; $k++) {
+                    if ($nList->item($k)?->getNodePath() !== $iList->item($k)?->getNodePath()) {
+                        fwrite(STDERR, sprintf("Hybrid-native path mismatch on %s at %d\n", $label, $k));
+                        exit(1);
+                    }
+                }
+                $matches = $nCount;
+                $bareUs = measureAvgMs(static fn() => $nativeDoc->querySelectorAll($selector), $iters) * 1000.0;
+                $currUs = measureAvgMs(static fn() => $indexedDoc->querySelectorAll($selector), $iters) * 1000.0;
+            }
+
+            $ratio = $currUs > 0.0 ? $bareUs / $currUs : 0.0;
+            echo sprintf("%-28s | %7.2f us | %7.2f us | %6.2fx | %d\n", $label, $bareUs, $currUs, $ratio, $matches);
+        }
+    }
+    exit(0);
 }
 
 $record = in_array('--record', $args, true);

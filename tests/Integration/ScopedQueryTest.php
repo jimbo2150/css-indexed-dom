@@ -108,4 +108,65 @@ final class ScopedQueryTest extends TestCase
         self::assertSame('ok', $doc->querySelector('.raw', $rawSection)?->textContent);
         self::assertSame(1, $doc->querySelectorAll('.raw', $rawSection)->length);
     }
+
+    public function testScopedAndFragmentHybridNativeQueries(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString(
+            '<!DOCTYPE html><body>'
+            . '<main class="ctx">'
+            . '<div class="a">outside</div><span data-x="1">outside-x</span>'
+            . '<section id="scope"><p data-x="2">in-x-1</p><em class="a">in-a</em><b data-x="3">in-x-2</b></section>'
+            . '</main>'
+            . '</body>',
+        );
+        $scope = $doc->getElementById('scope');
+        self::assertNotNull($scope);
+
+        foreach (['.a, [data-x]', ':is(.a, [data-x])', 'main.ctx #scope > .a, [data-x]'] as $sel) {
+            $expected = $scope->element()->querySelectorAll($sel);
+            $actualFromDoc = $doc->querySelectorAll($sel, $scope);
+            $actualFromEl = $scope->querySelectorAll($sel);
+
+            self::assertSame(count($expected), $actualFromDoc->length, $sel);
+            self::assertSame(count($expected), $actualFromEl->length, $sel);
+            foreach ($expected as $i => $el) {
+                self::assertSame($el, $actualFromDoc->item($i)?->element(), $sel);
+                self::assertSame($el, $actualFromEl->item($i)?->element(), $sel);
+            }
+
+            self::assertSame($scope->element()->querySelector($sel), $doc->querySelector($sel, $scope)?->element(), $sel);
+            self::assertSame($scope->element()->querySelector($sel), $scope->querySelector($sel)?->element(), $sel);
+        }
+
+        $frag = $doc->createFragment('<p data-x="1">f1</p><span class="a">f2</span><b data-x="2" class="a">f3</b>');
+        $expectedFrag = $frag->fragment()->querySelectorAll(':is(.a, [data-x])');
+        $actualFrag = $frag->querySelectorAll(':is(.a, [data-x])');
+        self::assertSame(count($expectedFrag), $actualFrag->length);
+        foreach ($expectedFrag as $i => $el) {
+            self::assertSame($el, $actualFrag->item($i)?->element());
+        }
+        self::assertSame($frag->fragment()->querySelector(':is(.a, [data-x])'), $frag->querySelector(':is(.a, [data-x])')?->element());
+    }
+
+    public function testEmptyScopeHybridNativeSyntaxValidation(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString('<!DOCTYPE html><div id="leaf"></div>');
+        $leaf = $doc->getElementById('leaf');
+        self::assertNotNull($leaf);
+
+        self::assertSame(0, $doc->querySelectorAll(':is(.a, [data-x])', $leaf)->length);
+        self::assertSame(0, $leaf->querySelectorAll(':is(.a, :bogus)')->length);
+        self::assertNull($leaf->querySelector(':is(.a, :bogus)'));
+
+        $threwSingle = false;
+        try {
+            $leaf->querySelector('.a, :bogus');
+        } catch (DOMException) {
+            $threwSingle = true;
+        }
+        self::assertTrue($threwSingle);
+
+        $this->expectException(DOMException::class);
+        $doc->querySelectorAll('.a, :bogus', $leaf);
+    }
 }

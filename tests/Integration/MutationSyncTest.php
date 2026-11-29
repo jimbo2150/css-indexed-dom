@@ -456,4 +456,40 @@ final class MutationSyncTest extends TestCase
             self::assertTrue($threw, "Expected InvalidArgumentException for case #$idx");
         }
     }
+
+    public function testHybridNativeIncrementalMutationsPreserveOrderWithoutRebuild(): void
+    {
+        $doc = IndexedHtmlDocument::createFromString(
+            '<!DOCTYPE html><body><main id="m"><div class="a">mid-a</div><p data-x="1">mid-x</p></main></body>',
+        );
+        $main = $doc->getElementById('m');
+        self::assertNotNull($main);
+
+        $preA = $doc->createElement('span');
+        $preA->className = 'a';
+        $preA->textContent = 'pre-a';
+        $preX = $doc->createElement('b');
+        $preX->setAttribute('data-x', '1');
+        $preX->textContent = 'pre-x';
+        $main->prepend($preX, $preA);
+
+        $frag = $doc->createFragment('<em data-x="1">frag-x</em><i class="a">frag-a</i>');
+        $main->append($frag);
+
+        $mid = $doc->querySelector('div.a');
+        self::assertNotNull($mid);
+        $mid->addClass('b');
+        $mid->remove();
+
+        self::assertSame(1, $doc->indexStats()->rebuildCount);
+
+        foreach ([':is(.a, [data-x])', '.a, [data-x]'] as $sel) {
+            $expected = $doc->document()->querySelectorAll($sel);
+            $actual = $doc->querySelectorAll($sel);
+            self::assertSame(count($expected), $actual->length, $sel);
+            foreach ($expected as $i => $el) {
+                self::assertSame($el, $actual->item($i)?->element(), $sel);
+            }
+        }
+    }
 }

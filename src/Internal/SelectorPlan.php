@@ -17,11 +17,12 @@ final readonly class SelectorPlan
     private function __construct(
         public bool $nativeFallback,
         public array $branches,
+        public ?string $nativeSelector = null,
     ) {}
 
     public static function nativeFallback(): self
     {
-        return new self(true, []);
+        return new self(true, [], null);
     }
 
     /**
@@ -29,6 +30,14 @@ final readonly class SelectorPlan
      */
     public static function indexed(array $branches): self
     {
-        return new self(false, $branches);
+        return new self(false, $branches, null);
+    }
+
+    /**
+     * @param non-empty-list<CompoundSubject> $branches
+     */
+    public static function hybridNative(array $branches, string $nativeSelector): self
+    {
+        return new self(false, $branches, $nativeSelector);
     }
 }

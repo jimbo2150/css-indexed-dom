@@ -10,6 +10,7 @@ use Dom\DocumentFragment;
 use Dom\Element;
 use Dom\HTMLDocument;
 use Dom\Node;
+use Dom\NodeList as NativeNodeList;
 use DOMException;
 use InvalidArgumentException;
 use Jimbo2150\CssIndexedDom\IndexedDocumentFragment;
@@ -200,7 +201,7 @@ final class IndexedTreeEngine
         }
 
         $plan = $this->planner->plan($selectors);
-        if ($plan->nativeFallback) {
+        if ($plan->nativeFallback || ($plan->nativeSelector !== null && $this->index === null)) {
             return NodeList::fromQueryResult(($scopeEl ?? $this->root)->querySelectorAll($selectors), $this);
         }
 
@@ -214,13 +215,19 @@ final class IndexedTreeEngine
             }
 
             if ($scopeEl->firstElementChild === null) {
+                if ($plan->nativeSelector !== null) {
+                    return NodeList::fromQueryResult($scopeEl->querySelectorAll($selectors), $this);
+                }
+
                 $this->probeAllTier2Branches($plan->branches);
 
                 return new NodeList();
             }
         }
 
-        $isMultiBranch = count($plan->branches) > 1;
+        $nativeSelector = $plan->nativeSelector;
+        $hasMultipleIndexedBranches = count($plan->branches) > 1;
+        $isMultiBranch = $hasMultipleIndexedBranches || $nativeSelector !== null;
         $merged = [];
         $fallbackLimit = min(
             self::TIER2_FALLBACK_MAX_CEILING,
@@ -266,7 +273,14 @@ final class IndexedTreeEngine
 
             if ($candidateCount === 0) {
                 if (!isset($probedSelectors[$branch->matchSelector])) {
-                    $this->syntaxProbeElement->matches($branch->matchSelector);
+                    try {
+                        $this->syntaxProbeElement->matches($branch->matchSelector);
+                    } catch (DOMException $e) {
+                        if ($nativeSelector !== null) {
+                            return NodeList::fromQueryResult(($scopeEl ?? $this->root)->querySelectorAll($selectors), $this);
+                        }
+                        throw $e;
+                    }
                     $probedSelectors[$branch->matchSelector] = true;
                 }
                 continue;
@@ -275,14 +289,21 @@ final class IndexedTreeEngine
             $matched = [];
             $calledMatches = false;
             foreach ($candidates as $order => $element) {
-                if ($isMultiBranch) {
+                if ($hasMultipleIndexedBranches) {
                     if (isset($testedBySelector[$branch->matchSelector][$order])) {
                         continue;
                     }
                     $testedBySelector[$branch->matchSelector][$order] = true;
                 }
                 $calledMatches = true;
-                $isMatch = $element->matches($branch->matchSelector);
+                try {
+                    $isMatch = $element->matches($branch->matchSelector);
+                } catch (DOMException $e) {
+                    if ($nativeSelector !== null) {
+                        return NodeList::fromQueryResult(($scopeEl ?? $this->root)->querySelectorAll($selectors), $this);
+                    }
+                    throw $e;
+                }
                 $probedSelectors[$branch->matchSelector] = true;
                 if ($isMatch) {
                     $matched[$order] = $element;
@@ -290,7 +311,14 @@ final class IndexedTreeEngine
             }
 
             if (!$calledMatches && !isset($probedSelectors[$branch->matchSelector])) {
-                $this->syntaxProbeElement->matches($branch->matchSelector);
+                try {
+                    $this->syntaxProbeElement->matches($branch->matchSelector);
+                } catch (DOMException $e) {
+                    if ($nativeSelector !== null) {
+                        return NodeList::fromQueryResult(($scopeEl ?? $this->root)->querySelectorAll($selectors), $this);
+                    }
+                    throw $e;
+                }
                 $probedSelectors[$branch->matchSelector] = true;
             }
 
@@ -298,6 +326,36 @@ final class IndexedTreeEngine
                 return NodeList::fromIndexedElements(array_values($matched), $this);
             }
             $merged += $matched;
+        }
+
+        if ($nativeSelector !== null) {
+            $target = $scopeEl ?? $this->root;
+            try {
+                $nativeList = $target->querySelectorAll($nativeSelector);
+            } catch (DOMException) {
+                return NodeList::fromQueryResult($target->querySelectorAll($selectors), $this);
+            }
+
+            if ($merged === []) {
+                return $nativeList->length === 0
+                    ? new NodeList()
+                    : NodeList::fromQueryResult($nativeList, $this);
+            }
+
+            if ($hasMultipleIndexedBranches) {
+                ksort($merged, SORT_NUMERIC);
+            }
+
+            if ($nativeList->length === 0) {
+                return NodeList::fromIndexedElements(array_values($merged), $this);
+            }
+
+            $combined = $this->mergeIndexedAndNative($merged, $nativeList, $index);
+            if ($combined === null) {
+                return NodeList::fromQueryResult($target->querySelectorAll($selectors), $this);
+            }
+
+            return NodeList::fromIndexedElements($combined, $this);
         }
 
         if ($merged === []) {
@@ -359,6 +417,7 @@ final class IndexedTreeEngine
             && !$this->quirksMode
             && !$this->hasCustomIdAttributes
             && !$plan->nativeFallback
+            && $plan->nativeSelector === null
             && count($plan->branches) === 1
         ) {
             $only = $plan->branches[0];
@@ -375,7 +434,7 @@ final class IndexedTreeEngine
             }
         }
 
-        if ($plan->nativeFallback) {
+        if ($plan->nativeFallback || $plan->nativeSelector !== null) {
             $native = ($scopeEl ?? $this->root)->querySelector($selectors);
 
             return $native !== null ? $this->wrapElement($native) : null;
@@ -1272,6 +1331,45 @@ final class IndexedTreeEngine
         }
 
         return $candidates;
+    }
+
+    /**
+     * Merges preorder-sorted indexed elements with a document-order native `Dom\NodeList` in O(|M| + |N|).
+     *
+     * @param array<int, Element> $sortedIndexed
+     * @param NativeNodeList<Element> $nativeList
+     * @return ?list<Element> Returns null if any native element lacks an index preorder entry.
+     */
+    private function mergeIndexedAndNative(array $sortedIndexed, NativeNodeList $nativeList, DomIndex $index): ?array
+    {
+        $idxOrders = array_keys($sortedIndexed);
+        $idxElements = array_values($sortedIndexed);
+        $idxCount = count($idxOrders);
+        $idxPos = 0;
+        $combined = [];
+
+        foreach ($nativeList as $nativeElement) {
+            $nativeOrder = $index->preorderOf($nativeElement);
+            if ($nativeOrder === null) {
+                return null;
+            }
+
+            while ($idxPos < $idxCount && $idxOrders[$idxPos] < $nativeOrder) {
+                $combined[] = $idxElements[$idxPos++];
+            }
+
+            if ($idxPos < $idxCount && $idxOrders[$idxPos] === $nativeOrder) {
+                $idxPos++;
+            }
+
+            $combined[] = $nativeElement;
+        }
+
+        while ($idxPos < $idxCount) {
+            $combined[] = $idxElements[$idxPos++];
+        }
+
+        return $combined;
     }
 
     private function syncElementClass(Element $element, string $oldClassName): void
